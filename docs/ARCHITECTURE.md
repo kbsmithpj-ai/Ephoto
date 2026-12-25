@@ -35,15 +35,20 @@ decode in the background, cached. The render graph is dirty-tracked: only passes
 
 ## Pipeline order (engine)
 0. source texture + heal patches (source space)
-1. geometry resample to output pixels: crop/straighten ∘ quarter turns ∘ perspective ∘ lens distortion (per-channel for CA); vignetting gain
+1. geometry resample to output pixels: crop/straighten ∘ flips ∘ quarter turns ∘ perspective ∘ lens distortion (per-channel for CA); vignetting gain
 2. noise reduction (luma/chroma), defringe
-3. baselineEv, WB matrix, exposure, calibration primaries
-4. local tone (whole-image low-res guide, edge-aware, so zoom, preview and export match): highlights, shadows, whites, blacks, clarity, dehaze; texture from fine detail
-5. contrast (about 0.18 grey, log domain), vibrance/saturation, colour mixer (8 hue bands, smooth overlap, perceptual space) or B&W mix
-6. look 3D LUT (log input → display-referred; contains the filmic shoulder), amount blends against 'standard'
-7. tone curves (parametric, point, RGB), colour grading wheels, fade
-8. sharpening (luma, halo-limited, edge mask), halation/bloom, crop vignette, grain (resolution-independent)
-9. gamut map → display transfer + dither
+3. sharpening and texture detail, computed before tone and cached so slider ticks only re-run the main and final passes
+4. baselineEv, WB matrix, calibration, dehaze, exposure
+5. local tone from a whole-image low-res edge-aware guide (zoom, preview and export match): highlights, shadows, whites, blacks, clarity
+6. contrast (about 0.18 grey, log domain), vibrance/saturation, colour mixer (8 hue bands) or B&W mix
+7. halation/bloom, crop vignette
+8. look 3D LUT (log input → display-referred; contains the filmic shoulder), amount blends against 'standard'
+9. tone curves (parametric, point, RGB), colour grading wheels, fade, grain
+10. gamut map → display transfer + dither
+
+`web/src/engine/shaders.ts` is the final word on order.
+Quarter turns apply before flips: with exactly one flip on, "rotate clockwise" decreases `turns`.
+`pick().linear` is as-shot, before baselineEv; colour-range masks compare against it.
 
 Masks: every mask's weight is evaluated in source space (brush raster texture, analytic gradients, luminance/colour range, AI alpha).
 Weighted local adjustments are summed over all masks into a few RGBA16F "delta" targets; the main shader adds deltas to globals.
