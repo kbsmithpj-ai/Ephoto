@@ -959,7 +959,11 @@ def _auto_neutral(rgb: np.ndarray) -> np.ndarray:
             break
         cr, cb = float((w * lr).sum() / t), float((w * lb).sum() / t)
     cr, cb = (min(max(v * 0.85, -0.5), 0.5) for v in (cr, cb))
-    return np.array([math.exp(cr), 1.0, math.exp(cb)])
+    # Light varies along blue-amber. A strong green-magenta shift against the camera's own reading is nearly always the
+    # subject (leaves, lawns, berries), so that direction is only followed a little way.
+    green = (cr + cb) / 2
+    d = 0.04 * math.tanh(green / 0.04) - green
+    return np.array([math.exp(cr + d), 1.0, math.exp(cb + d)])
 
 
 def _noise_of_image(a: np.ndarray) -> float:
@@ -980,14 +984,14 @@ def photo_info(path) -> dict:
     """PhotoInfo without the id."""
     path = str(path)
     key = _key(path)
-    cached = _info_mem.get(key) or _cache.read_json(key + "-info")
+    cached = _info_mem.get(key) or _cache.read_json(key + "-info2")
     if cached is None:
         def work() -> dict:
             with _foreground():
                 i = _raw_info(path, key) if _is_raw(path) else _image_info(path)
-            _cache.write_json(key + "-info", i)
+            _cache.write_json(key + "-info2", i)
             return i
-        cached = _cache.once(key + "-info", work)
+        cached = _cache.once(key + "-info2", work)
     if len(_info_mem) > 5000:
         _info_mem.clear()
     _info_mem[key] = cached

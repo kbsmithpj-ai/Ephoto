@@ -39,7 +39,7 @@ def cache_stats() -> dict; def clear_cache() -> None
 def export_image(pixels: np.ndarray, src_path: str, photo: dict, settings: dict, seq: int) -> dict  # {path,bytes,skipped}
 # retouch/__init__.py (retouch); get_linear(level) -> array as above, so it has no import-time dependency on raw.py
 def heal(key: str, get_linear, ops: list[dict], level: str) -> tuple[list[tuple[dict, np.ndarray]], dict]   # [(meta, RGBA f16)], sources
-def find_blemishes(key, get_linear, scope, sensitivity, region=None) -> list[dict]
+def find_blemishes(key, get_linear, scope, sensitivity, region=None) -> list[dict]  # x,y,r,score,kind,minSensitivity: search once at 100, then filter by minSensitivity
 def ai_mask(key, get_linear, info: dict, kind, point=None) -> tuple[np.ndarray, float]   # u8 HxW, confidence
 def analyze(key, get_linear, info: dict) -> dict        # AnalyzeResult
 def capabilities() -> dict                              # {subject,face,inpaint: bool}
