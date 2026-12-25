@@ -1,0 +1,31 @@
+/* Neutral greys only around the photo: any tint here would bias colour judgement.
+   One accent: darkroom safelight amber, used for active state and focus, never decoration. */
+:root {
+  color-scheme: dark;
+  --bg-0: #131313;  /* behind the photo */
+  --bg-1: #1b1b1b;  /* panels */
+  --bg-2: #242424;  /* raised: inputs, cards */
+  --bg-3: #303030;  /* hover */
+  --bg-4: #3d3d3d;  /* pressed / tracks */
+  --line: #2c2c2c; --line-strong: #444;
+  --fg-0: #f0f0f0; --fg-1: #c4c4c4; --fg-2: #939393; --fg-3: #6a6a6a; /* fg-3 = disabled only */
+  --accent: #f0a63a; --accent-dim: #8a6427; --accent-bg: #3a2d18; --on-accent: #1a1206;
+  --danger: #ef6a5b; --ok: #7fc28a;
+  --label-red: #d9534a; --label-yellow: #dcb93c; --label-green: #5fae62; --label-blue: #4f8fd6; --label-purple: #9a6fd0;
+  --font: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --t-xs: 11px; --t-sm: 12px; --t-md: 13px; --t-lg: 15px; --t-xl: 20px;
+  --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 24px; --s-6: 32px;
+  --r-1: 4px; --r-2: 6px; --r-3: 10px;
+  --shadow: 0 10px 34px rgb(0 0 0 / .55), 0 0 0 1px rgb(255 255 255 / .06);
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  --panel-w: 304px;
+}
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+body { background: var(--bg-0); color: var(--fg-1); font: 400 var(--t-md)/1.4 var(--font); font-feature-settings: 'cv11', 'ss03'; overflow: hidden; user-select: none; -webkit-font-smoothing: antialiased; }
+button, input, select, textarea { font: inherit; color: inherit; }
+input, textarea { user-select: text; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.num { font-variant-numeric: tabular-nums; }
+::-webkit-scrollbar { width: 10px; height: 10px; } ::-webkit-scrollbar-thumb { background: #3a3a3a; border: 3px solid var(--bg-1); border-radius: 6px; } ::-webkit-scrollbar-track { background: transparent; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
