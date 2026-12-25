@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ChevronDown, ClipboardPaste, Copy, Plus, RotateCcw, X } from 'lucide-react'
-import { useLibrary } from '../state/library'
+import { useLib, useLibrary } from '../state/library'
 import { useDevelop } from '../state/develop'
 import type { Photo } from '../types/models'
-import { SECTIONS } from '../types/edits'
 import { Button, IconButton, Section, useMenu } from '../ui/kit'
 import { openBatch, openRecipeFromPhoto } from '../shell/dialogs'
 import { useSession } from '../shell/session'
@@ -35,16 +34,17 @@ function Keywords({ ps }: { ps: Photo[] }) {
   const add = () => { const k = text.split(',').map((s) => s.trim()).filter(Boolean); setText(''); if (k.length) void act.setMeta({ addKeywords: k }, ids, 'keywords') }
   return <div className="tf"><span>Keywords</span>
     {tags.length > 0 && <div className="tags">{tags.map(([k, n]) => <span key={k} className={n < ps.length ? 'part' : ''} title={n < ps.length ? `On ${n} of ${ps.length}` : undefined}>{k}<button type="button" aria-label={`Remove keyword ${k}`} onClick={() => void act.setMeta({ removeKeywords: [k] }, ids, 'keywords')}><X size={11} /></button></span>)}</div>}
-    <input type="text" list="kw" aria-label="Add keywords" placeholder="Add, separated by commas" value={text} onChange={(e) => setText(e.target.value)} onBlur={add} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') add(); if (e.key === 'Escape') { setText(''); (e.target as HTMLElement).blur() } }} />
+    {/* leaving the field adds what is in it, so Escape empties it first */}
+    <input type="text" list="kw" aria-label="Add keywords" placeholder="Add, separated by commas" value={text} onChange={(e) => setText(e.target.value)} onBlur={add} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') add(); if (e.key === 'Escape') { setText(''); setTimeout(() => (e.target as HTMLElement).blur()) } }} />
     <datalist id="kw">{known.map((k) => <option key={k} value={k} />)}</datalist></div>
 }
 
 export function RightPanel() {
-  const visible = useLibrary((s) => s.visible), selection = useLibrary((s) => s.selection), activeId = useLibrary((s) => s.activeId), photos = useLibrary((s) => s.photos)
+  const { visible, selection, activeId, photos } = useLib('visible', 'selection', 'activeId', 'photos')
   const { recipes, presets } = useStyles(), clip = useDevelop((s) => s.clipboard), def = useSession((s) => s.settings.defaultCopyright)
   const menu = useMenu()
-  const ids = useMemo(() => (selection.size ? visible.filter((id) => selection.has(id)) : activeId ? [activeId] : []), [visible, selection, activeId])
-  const ps = useMemo(() => ids.map((id) => photos.get(id)!).filter(Boolean), [ids, photos])
+  const ids = useMemo(() => useLibrary.getState().targets(), [visible, selection, activeId])
+  const ps = useMemo(() => ids.flatMap((id) => photos.get(id) ?? []), [ids, photos])
   if (!ps.length) return <aside className="panel right" aria-label="Photo details"><div className="empty small"><p>Select photos to see their details, add keywords, or apply a preset.</p></div></aside>
   const p = ps.find((x) => x.id === activeId) ?? ps[0], many = ps.length > 1
   const row = (label: string, v: string | number | null | undefined, tip?: string) => (v ? <div><dt>{label}</dt><dd title={tip ?? String(v)}>{v}</dd></div> : null)
@@ -56,7 +56,7 @@ export function RightPanel() {
       <div className="quick-r">{recipes.slice(0, 5).map((r) => <button type="button" key={r.id} title={r.description || undefined} onClick={() => void runRecipeJob(r, ids)}>{r.name}</button>)}<button type="button" className="all" onClick={() => openBatch(ids)}>All recipes…</button></div>
       <Button className="wide drop" onClick={(e) => menu.open(e, presetMenu(presets, (x) => void applyPresetTo(x, ids)))}><span>Apply a preset</span><ChevronDown size={14} /></Button>
       <div className="quick-i">
-        <IconButton label={`Copy settings from ${p.fileName}`} onClick={() => void copySettings(p.id, SECTIONS.filter((x) => x.on).map((x) => x.key))}><Copy size={15} /></IconButton>
+        <IconButton label={`Copy settings from ${p.fileName}`} onClick={() => void copySettings(p.id)}><Copy size={15} /></IconButton>
         <IconButton label={clip ? `Paste settings${clip.fromName ? ` from ${clip.fromName}` : ''}` : 'Paste settings (nothing copied yet)'} disabled={!clip} onClick={() => void pasteToSelection(ids)}><ClipboardPaste size={15} /></IconButton>
         <IconButton label="New recipe from this photo’s edit" disabled={!p.edited} onClick={() => openRecipeFromPhoto(p.id)}><Plus size={16} /></IconButton>
         <IconButton label={many ? 'Remove edits' : 'Remove edit'} disabled={!ps.some((x) => x.edited)} onClick={() => void resetEdits(ids)}><RotateCcw size={15} /></IconButton>

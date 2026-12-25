@@ -1,8 +1,7 @@
-import { Dialog, Kbd } from '../ui/kit'
+import { Dialog, MAC } from '../ui/kit'
 
-const M = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl', S = 'Shift'
-type R = [string, ...string[]]
-const GROUPS: { title: string; rows: R[] }[] = [
+const M = MAC ? '⌘' : 'Ctrl', S = 'Shift'
+const GROUPS: { title: string; rows: string[][] }[] = [
   { title: 'Move around', rows: [['Grid', 'G'], ['Loupe', 'E'], ['Compare selected photos', 'C'], ['Develop', 'D'], ['Next / previous photo', '←', '→'], ['Zoom in the loupe', 'Space'], ['Search', '/'], ['Hide side panels', 'Tab'], ['Full screen', 'F'], ['Filter bar', '\\'], ['Thumbnail size', '−', '+']] },
   { title: 'Sort and flag', rows: [['Pick', 'P'], ['Reject', 'X'], ['Remove flag', 'U'], ['Rate, or clear with 0', '0–5'], ['Red, yellow, green, blue label', '6–9'], ['Select all', M, 'A'], ['Select none', M, 'D'], ['Extend selection', S, '←', '→'], ['Remove photo', 'Delete'], ['Undo', M, 'Z']] },
   { title: 'Batch edit', rows: [['Apply recipe to selection', S, 'R'], ['Copy settings', M, 'C'], ['Choose which settings to copy', M, S, 'C'], ['Paste settings to selection', M, 'V'], ['Sync settings', M, S, 'S'], ['Make a virtual copy', M, '’'], ['Import', M, S, 'I'], ['Export', M, S, 'E']] },
@@ -10,6 +9,6 @@ const GROUPS: { title: string; rows: R[] }[] = [
 ]
 export function ShortcutsDialog({ onClose }: { onClose(): void }) {
   return <Dialog title="Keyboard shortcuts" onClose={onClose} width={820}>
-    <div className="keys">{GROUPS.map((g) => <section key={g.title}><h3>{g.title}</h3><dl>{g.rows.map(([name, ...ks]) => <div key={name}><dt>{name}</dt><dd>{ks.map((k, i) => <Kbd key={i}>{k}</Kbd>)}</dd></div>)}</dl></section>)}</div>
+    <div className="keys">{GROUPS.map((g) => <section key={g.title}><h3>{g.title}</h3><dl>{g.rows.map(([name, ...ks]) => <div key={name}><dt>{name}</dt><dd>{ks.map((k, i) => <kbd key={i} className="kbd">{k}</kbd>)}</dd></div>)}</dl></section>)}</div>
   </Dialog>
 }

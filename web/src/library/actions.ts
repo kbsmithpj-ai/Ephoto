@@ -1,6 +1,6 @@
 /** Library actions with undo and culling behaviour. UI code calls these, not the store, for anything that changes photos. */
 import { api } from '../api/client'
-import type { ColorLabel, Flag, Photo } from '../types/models'
+import type { Collection, ColorLabel, Flag, Photo } from '../types/models'
 import { useLibrary } from '../state/library'
 import { toast } from '../ui/toast'
 import { pushUndo, saveSettings, useSession } from '../shell/session'
@@ -43,16 +43,15 @@ function cull(patch: MetaPatch, ids: string[] | undefined, label: string) {
   if (!now.visible.includes(now.activeId!)) { const id = now.visible[Math.min(at, now.visible.length - 1)]; now.setSelection([id], id) }
   else if (single && useSession.getState().settings.autoAdvance && now.view !== 'compare') now.step(1)
 }
-const FLAG_TEXT = { pick: 'Picked', reject: 'Rejected' } as const
+/** the same key takes a mark off again */
+const allHave = (ids: string[], k: 'flag' | 'label', v: string) => ids.length > 0 && ids.every((id) => lib().photos.get(id)?.[k] === v)
 export function flag(f: Flag, ids?: string[], toggle = true) {
-  const t = ids ?? lib().targets()
-  const off = f === null || (toggle && t.length > 0 && t.every((id) => lib().photos.get(id)?.flag === f))
-  cull({ flag: off ? null : f }, t, off ? 'Flag removed' : FLAG_TEXT[f!])
+  const t = ids ?? lib().targets(), off = f === null || (toggle && allHave(t, 'flag', f))
+  cull({ flag: off ? null : f }, t, off ? 'Flag removed' : f === 'pick' ? 'Picked' : 'Rejected')
 }
 export const rate = (n: number, ids?: string[]) => cull({ rating: n }, ids, n ? `${n} ${n === 1 ? 'star' : 'stars'}` : 'Rating removed')
 export function label(l: ColorLabel, ids?: string[]) {
-  const t = ids ?? lib().targets()
-  const off = l === null || (t.length > 0 && t.every((id) => lib().photos.get(id)?.label === l))
+  const t = ids ?? lib().targets(), off = l === null || allHave(t, 'label', l)
   cull({ label: off ? null : l }, t, off ? 'Label removed' : `${l![0].toUpperCase()}${l!.slice(1)} label`)
 }
 
@@ -68,9 +67,9 @@ export async function virtualCopy(ids: string[] = lib().targets()) {
     for (const id of ids) made.push(await api.virtualCopy(id))
     lib().upsert(made); lib().setSelection(made.map((p) => p.id))
     toast.success(made.length === 1 ? 'Virtual copy made' : `${made.length} virtual copies made`, 'A copy has its own edit and shares the original file.')
-  } catch (e) { toast.error('Couldn’t make a virtual copy', (e as Error).message) }
+  } catch (e) { toast.error('Couldn’t make a virtual copy', e) }
 }
-export const reveal = (id: string) => void api.reveal(id).catch((e) => toast.error('Couldn’t show the file', (e as Error).message))
+export const reveal = (id: string) => void api.reveal(id).catch((e) => toast.error('Couldn’t show the file', e))
 
 export async function removePhotos(ids: string[], deleteFiles: boolean) {
   const s = lib(), at = s.activeId ? s.visible.indexOf(s.activeId) : 0
@@ -80,43 +79,45 @@ export async function removePhotos(ids: string[], deleteFiles: boolean) {
     const v = lib().visible
     if (v.length) { const id = v[Math.min(Math.max(at - (ids.length > 1 ? ids.length - 1 : 0), 0), v.length - 1)]; lib().setSelection([id], id) }
     toast.success(deleteFiles ? `${nPhotos(ids.length)} moved to the trash` : `${nPhotos(ids.length)} removed from Ephoto`, deleteFiles ? undefined : 'The original files are still where they were.')
-  } catch (e) { toast.error('Couldn’t remove', (e as Error).message) }
+  } catch (e) { toast.error('Couldn’t remove', e) }
 }
 
 // ---- collections
-const putCollection = (c: import('../types/models').Collection) =>
+const collection = (id: string) => lib().collections.find((x) => x.id === id)
+function putCollection(c: Collection) {
   useLibrary.setState((s) => ({ collections: s.collections.some((x) => x.id === c.id) ? s.collections.map((x) => (x.id === c.id ? c : x)) : [...s.collections, c] }))
-/** a changed collection can change what is on screen: re-run the current source */
-const refreshSource = () => { const s = lib(); const p = s.photos.values().next().value; if (s.source.kind === 'collection' && p) s.upsert([p]) }
+  // a changed collection can change what is on screen: re-run the current source
+  const { photos, source, upsert } = lib()
+  if (source.kind === 'collection') upsert([...photos.values()].slice(0, 1))
+}
+const change = async (id: string, add: string[], remove: string[]) => putCollection(await api.collectionPhotos(id, add, remove))
 
 export async function saveCollection(c: Parameters<typeof api.saveCollection>[0]) {
-  try { const r = await api.saveCollection(c); putCollection(r); refreshSource(); return r } catch (e) { toast.error('Couldn’t save the collection', (e as Error).message); return null }
+  try { const r = await api.saveCollection(c); putCollection(r); return r } catch (e) { toast.error('Couldn’t save the collection', e); return null }
 }
 export async function addToCollection(id: string, ids: string[]) {
-  const c = lib().collections.find((x) => x.id === id); if (!c) return
+  const c = collection(id); if (!c) return
   const fresh = ids.filter((x) => !c.photoIds.includes(x))
   if (!fresh.length) return void toast.show(`Already in ${c.name}`)
   try {
-    putCollection(await api.collectionPhotos(id, fresh, [])); refreshSource()
-    const undo = pushUndo(`adding to ${c.name}`, async () => { putCollection(await api.collectionPhotos(id, [], fresh)); refreshSource() })
-    toast.success(`${nPhotos(fresh.length)} added to ${c.name}`, undefined, { label: 'Undo', run: undo })
-  } catch (e) { toast.error(`Couldn’t add to ${c.name}`, (e as Error).message) }
+    await change(id, fresh, [])
+    toast.success(`${nPhotos(fresh.length)} added to ${c.name}`, undefined, { label: 'Undo', run: pushUndo(`adding to ${c.name}`, () => change(id, [], fresh)) })
+  } catch (e) { toast.error(`Couldn’t add to ${c.name}`, e) }
 }
 export async function removeFromCollection(id: string, ids: string[]) {
-  const c = lib().collections.find((x) => x.id === id); if (!c) return
+  const c = collection(id); if (!c) return
   try {
-    putCollection(await api.collectionPhotos(id, [], ids)); refreshSource()
-    const undo = pushUndo(`removing from ${c.name}`, async () => { putCollection(await api.collectionPhotos(id, ids, [])); refreshSource() })
-    toast.show(`${nPhotos(ids.length)} removed from ${c.name}`, undefined, { label: 'Undo', run: undo })
-  } catch (e) { toast.error(`Couldn’t change ${c.name}`, (e as Error).message) }
+    await change(id, [], ids)
+    toast.show(`${nPhotos(ids.length)} removed from ${c.name}`, undefined, { label: 'Undo', run: pushUndo(`removing from ${c.name}`, () => change(id, ids, [])) })
+  } catch (e) { toast.error(`Couldn’t change ${c.name}`, e) }
 }
 export async function deleteCollection(id: string) {
-  const c = lib().collections.find((x) => x.id === id); if (!c) return
+  const c = collection(id); if (!c) return
   try {
     await api.deleteCollection(id)
     useLibrary.setState((s) => ({ collections: s.collections.filter((x) => x.id !== id) }))
     const src = lib().source; if (src.kind === 'collection' && src.id === id) lib().setSource({ kind: 'all' })
-    const undo = pushUndo(`deleting ${c.name}`, async () => { const n = await api.saveCollection({ name: c.name, kind: c.kind, rules: c.rules, photoIds: c.photoIds }); putCollection(n) })
-    toast.show(`${c.name} deleted`, 'The photos stay in your library.', { label: 'Undo', run: undo })
-  } catch (e) { toast.error(`Couldn’t delete ${c.name}`, (e as Error).message) }
+    const { name, kind, rules, photoIds } = c
+    toast.show(`${name} deleted`, 'The photos stay in your library.', { label: 'Undo', run: pushUndo(`deleting ${name}`, async () => putCollection(await api.saveCollection({ name, kind, rules, photoIds }))) })
+  } catch (e) { toast.error(`Couldn’t delete ${c.name}`, e) }
 }

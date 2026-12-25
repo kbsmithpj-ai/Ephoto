@@ -5,7 +5,7 @@ type Entry = Omit<LookMeta, 'mono'> & { def: LookDef }
 const F = 'Fujifilm', B = 'Black & white', S = 'Film stocks', C = 'Creative'
 
 /**
- * Every look as data. Tone numbers: see Tone in color.ts. Tints are [Oklab hue, strength]:
+ * Every look as data. Tone numbers: see Tone in engine/math.ts. Tints are [Oklab hue, strength]:
  * 25 red, 60 orange, 95 yellow, 145 green, 195 cyan, 255 blue, 300 purple, 345 magenta.
  */
 export const DEFINITIONS: Entry[] = [

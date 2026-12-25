@@ -3,22 +3,11 @@ import type { CurvePoints, EditParams, LocalAdjust, Mask } from '../types/edits'
 import { HSL_CHANNELS } from '../types/edits'
 import type { PhotoInfo } from '../types/models'
 import type { M3 } from './math'
-import { bandWeights, calibrationMatrix, clamp, curveTable, ID3, lerpTable, mul3, num, parametricTable, wbMatrix, wheelDir } from './math'
-import { TAB_W } from './shaders'
+import { bandWeights, calibrationMatrix, clamp, curveTable, ID3, lerpTable, mul3, num, parametricTable, TAB_W, wbMatrix, wheelDir } from './math'
 
-const pct = (x: unknown, lo = -100, hi = 100) => clamp(num(x), lo, hi) / 100
+export const pct = (x: unknown, lo = -100, hi = 100, missing = 0): number => clamp(num(x, missing), lo, hi) / 100
 
-export interface ToneParams {
-  pre: M3; exposure: number
-  tone: number[]; pres: number[]; col: number[]
-  hue: boolean; bw: boolean; curve: boolean
-  glow: [number, number]
-  grade: number[]; gradeR: number[]; fade: number
-  vig: number[]; vigR: number[]
-  look: number
-}
-
-export function toneParams(e: EditParams, info: PhotoInfo): ToneParams {
+export function toneParams(e: EditParams, info: PhotoInfo) {
   const b = e.basic, v = e.effects.vignette, g = e.grade
   const wb = e.wb.mode === 'asShot' ? info.asShot : e.wb.mode === 'auto' ? info.autoWb : { temp: num(e.wb.temp, info.asShot.temp), tint: num(e.wb.tint, info.asShot.tint) }
   const cal = calibrationMatrix(e.calibration), m = wbMatrix(info, wb.temp, wb.tint)
@@ -34,7 +23,7 @@ export function toneParams(e: EditParams, info: PhotoInfo): ToneParams {
     pres: [pct(b.contrast), pct(b.texture), pct(b.clarity), pct(b.dehaze)],
     col: [pct(b.vibrance), pct(b.saturation), clamp(num(e.detail.sharpen.amount), 0, 150) / 100, pct(e.calibration.shadowTint)],
     hue: hslOn, bw: !!e.bw.enabled,
-    curve: !isIdentity(e.curve.rgb) || !isIdentity(e.curve.r) || !isIdentity(e.curve.g) || !isIdentity(e.curve.b) || Object.values(e.curve.parametric).some((x) => num(x) !== 0),
+    curve: ![e.curve.rgb, e.curve.r, e.curve.g, e.curve.b].every(isIdentity) || Object.values(e.curve.parametric).some((x) => num(x) !== 0),
     glow: [pct(e.effects.halation, 0), pct(e.effects.bloom, 0)],
     grade: wheels.flatMap((w) => [...w, gradeOn ? 1 : 0]),
     gradeR: [pivot - half, pivot, pivot + half, 0.05 + 0.42 * blend],

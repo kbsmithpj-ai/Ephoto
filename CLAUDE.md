@@ -13,4 +13,5 @@ Mac/Windows/Linux machine: Python server on 127.0.0.1 + a WebGL2 app in the brow
 - Run the app: `./start.sh` (or `start.command` / `start.bat`); dev: `python -m ephoto --dev` in `server/` + `npm run dev` in `web/`
 - Server tests: `cd server && python -m pytest -q`   Web: `cd web && npm run typecheck && npm test`
 - `cd web && npm run build` writes `server/ephoto/static`, which IS committed so users never need Node.
+- Mac app: `mac/` (`build.sh` needs a Mac; GitHub builds and tests it, `.github/workflows/mac-app.yml`). Tag `v…` to release.
 - Sample RAFs go in `/samples` (git-ignored; tests that need them must skip when absent).

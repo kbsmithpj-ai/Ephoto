@@ -1,11 +1,10 @@
 /** Heal operations and the blemish finder. */
 import { api } from '../../api/client'
 import { useDevelop } from '../../state/develop'
-import type { HealOp } from '../../types/edits'
-import { uid } from '../../types/edits'
+import { uid, type HealOp } from '../../types/edits'
 import type { BlemishCandidate } from '../../types/models'
 import { toast } from '../../ui/toast'
-import { dev, live, ui } from '../actions'
+import { byId, dev, live, ui } from '../actions'
 import type { Pt } from '../geometry'
 
 export const MODE_NAME: Record<HealOp['mode'], string> = { heal: 'Heal', clone: 'Clone', fill: 'Erase object' }
@@ -14,29 +13,27 @@ export const makeOp = (shape: HealOp['shape'], over?: Partial<HealOp>): HealOp =
   return { id: uid(), mode: h.mode, shape, source: null, feather: h.feather, opacity: h.opacity, seed: 0, origin: 'manual', enabled: true, ...over }
 }
 export function addHeal(op: HealOp) {
-  live((e) => ({ ...e, heals: [...e.heals, op] }))
-  dev().commit(op.mode === 'fill' ? 'Erase object' : op.shape.type === 'spot' ? `${MODE_NAME[op.mode]} spot` : `${MODE_NAME[op.mode]} brush`)
+  live((e) => ({ ...e, heals: [...e.heals, op] }), op.mode === 'fill' ? 'Erase object' : `${MODE_NAME[op.mode]} ${op.shape.type === 'spot' ? 'spot' : 'brush'}`)
   dev().set({ activeHealId: op.id })
 }
-export const mapHeal = (id: string, fn: (h: HealOp) => HealOp) => live((e) => ({ ...e, heals: e.heals.map((h) => (h.id === id ? fn(h) : h)) }))
-export const activeHeal = () => dev().edit.heals.find((h) => h.id === dev().activeHealId)
-export function deleteHeal(id = dev().activeHealId) {
+export const mapHeal = (id: string, fn: (h: HealOp) => HealOp, label?: string) => live((e) => ({ ...e, heals: byId(e.heals, id, fn) }), label)
+export function deleteHeal() {
+  const id = dev().activeHealId
   if (!id || !dev().edit.heals.some((h) => h.id === id)) return false
-  live((e) => ({ ...e, heals: e.heals.filter((h) => h.id !== id) }))
-  dev().commit('Delete heal'); dev().set({ activeHealId: null })
+  live((e) => ({ ...e, heals: e.heals.filter((h) => h.id !== id) }), 'Delete heal')
+  dev().set({ activeHealId: null })
   return true
 }
 /** Ask for a different automatic source. */
-export function rerollHeal(id = dev().activeHealId) {
-  if (!id) return
-  mapHeal(id, (h) => ({ ...h, seed: h.seed + 1, source: null }))
-  dev().commit('New heal source')
+export function rerollHeal() {
+  const id = dev().activeHealId
+  if (id) mapHeal(id, (h) => ({ ...h, seed: h.seed + 1, source: null }), 'New heal source')
 }
-export function clearHeals(only?: 'auto') {
+export function clearHeals() {
   const n = dev().edit.heals.length
-  live((e) => ({ ...e, heals: only ? e.heals.filter((h) => h.origin !== 'auto') : [] }))
-  dev().commit(only ? 'Remove found spots' : 'Remove all heals'); dev().set({ activeHealId: null })
-  toast.show(`Removed ${n - dev().edit.heals.length} heals`, undefined, { label: 'Undo', run: () => dev().undo() })
+  live((e) => ({ ...e, heals: [] }), 'Remove all heals')
+  dev().set({ activeHealId: null })
+  toast.show(`Removed ${n} heals`, undefined, { label: 'Undo', run: () => dev().undo() })
 }
 export const centreOf = (h: HealOp): Pt => (h.shape.type === 'spot' ? [h.shape.x, h.shape.y] : (h.shape.pts[Math.floor(h.shape.pts.length / 2)] as Pt))
 export const moveOp = (h: HealOp, dx: number, dy: number): HealOp =>
@@ -70,9 +67,12 @@ export function eraseFound() {
   const list = chosen()
   if (!list.length) return
   const ops = list.map((s) => makeOp({ type: 'spot', x: s.x, y: s.y, r: s.r * 1.15 }, { mode: 'heal', origin: 'auto', feather: 0.35, opacity: 1 }))
-  live((e) => ({ ...e, heals: [...e.heals, ...ops] }))
-  ctl?.abort()
-  dev().commit(`Erase ${ops.length} ${ops.length === 1 ? 'spot' : 'spots'}`)
-  ui().patch('blemish', { spots: null, excluded: new Set() })
+  live((e) => ({ ...e, heals: [...e.heals, ...ops] }), `Erase ${ops.length} ${ops.length === 1 ? 'spot' : 'spots'}`)
+  cancelFind()
 }
-useDevelop.subscribe((a, b) => { if (a.photoId !== b.photoId) { ctl?.abort(); ui().patch('blemish', { spots: null, excluded: new Set(), region: null, drawing: false, busy: false, error: null }); ui().set({ hideHeals: false, applied: null, preview: null, crop: null }) } })
+useDevelop.subscribe((a, b) => {
+  if (a.photoId === b.photoId) return
+  cancelFind()
+  ui().patch('blemish', { region: null, drawing: false, error: null })
+  ui().set({ hideHeals: false, applied: null, preview: null, crop: null, maskPeek: false })
+})

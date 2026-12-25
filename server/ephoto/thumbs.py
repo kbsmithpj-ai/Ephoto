@@ -10,7 +10,9 @@ import io
 import os
 import shutil
 import threading
+from contextlib import suppress
 from pathlib import Path
+from typing import Callable
 
 from PIL import Image
 
@@ -52,12 +54,8 @@ class Thumbs:
     def _lock(self, key: str) -> threading.Lock:
         return self._locks[int(key[:8], 16) % 64]
 
-    # ---- unedited
-    def _cached(self, key: str, size: int) -> Path:
-        return self.cache_dir / key[:2] / f"{key}-{size}.jpg"
-
-    def original(self, path: str, key: str, size: int) -> bytes:
-        f = self._cached(key, size)
+    def _kept(self, f: Path, key: str, make: Callable[[], bytes]) -> bytes:
+        """The file f, made first if it isn't there yet."""
         try:
             return f.read_bytes()
         except OSError:
@@ -65,14 +63,21 @@ class Thumbs:
         with self._lock(key):
             if f.exists():
                 return f.read_bytes()
-            for bigger in (s for s in SIZES if s > size):
-                if (b := self._cached(key, bigger)).exists():
-                    data = _shrink(b.read_bytes(), size)
-                    break
-            else:
-                data = bytes(self._b.raw.embedded_jpeg(path, size))
+            data = make()
             _write(f, data)
             return data
+
+    # ---- unedited
+    def original(self, path: str, key: str, size: int) -> bytes:
+        def cached(s: int) -> Path:
+            return self.cache_dir / key[:2] / f"{key}-{s}.jpg"
+
+        def make() -> bytes:
+            for bigger in SIZES:
+                if bigger > size and cached(bigger).exists():
+                    return _shrink(cached(bigger).read_bytes(), size)
+            return self._b.raw.embedded_jpeg(path, size)
+        return self._kept(cached(size), key, make)
 
     def warm(self, path: str, size: int, mtime_ns: int) -> None:
         """Makes the grid sizes at import time, so the photo has its picture the moment it appears."""
@@ -97,19 +102,15 @@ class Thumbs:
             self._drop_derived(photo_id)
 
     def rendered(self, photo_id: str, rev: int, size: int) -> bytes | None:
-        src = self._rendered(photo_id)
-        f = self.cache_dir / "edited" / photo_id[:2] / f"{photo_id}-{rev}-{size}.jpg"
+        def make() -> bytes:
+            return _shrink(self._rendered(photo_id).read_bytes(), size)
         try:
-            return f.read_bytes()
-        except OSError:
-            pass
-        with self._lock(photo_id):
-            if not src.exists():
-                return None
-            data = _shrink(src.read_bytes(), size)
-            if size < 1024:
-                _write(f, data)
-            return data
+            if size > 1024:  # as large as the render itself: not worth a second copy
+                with self._lock(photo_id):
+                    return make()
+            return self._kept(self.cache_dir / "edited" / photo_id[:2] / f"{photo_id}-{rev}-{size}.jpg", photo_id, make)
+        except FileNotFoundError:
+            return None
 
     def _drop_derived(self, photo_id: str) -> None:
         for f in (self.cache_dir / "edited" / photo_id[:2]).glob(f"{photo_id}-*.jpg"):
@@ -121,10 +122,8 @@ class Thumbs:
             self._drop_derived(photo_id)
 
     def copy_rendered(self, src_id: str, dst_id: str) -> None:
-        src, dst = self._rendered(src_id), self._rendered(dst_id)
-        if src.exists():
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(src, dst)
+        with suppress(FileNotFoundError):
+            _write(self._rendered(dst_id), self._rendered(src_id).read_bytes())
 
     # ---- upkeep
     def _files(self) -> list[tuple[str, os.stat_result]]:
@@ -132,10 +131,8 @@ class Thumbs:
         for root, _, names in os.walk(self.cache_dir):
             for n in names:
                 p = os.path.join(root, n)
-                try:
+                with suppress(OSError):
                     out.append((p, os.stat(p)))
-                except OSError:
-                    pass
         return out
 
     def cache_bytes(self) -> int:

@@ -27,8 +27,9 @@ export function Jobs() {
     if (!open) return
     const out = (e: Event) => { if (!ref.current?.contains(e.target as Node)) setOpen(false) }
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); setOpen(false) } }
-    addEventListener('pointerdown', out, true); addEventListener('keydown', esc, true)
-    return () => { removeEventListener('pointerdown', out, true); removeEventListener('keydown', esc, true) }
+    const ac = new AbortController(), how = { capture: true, signal: ac.signal }
+    addEventListener('pointerdown', out, how); addEventListener('keydown', esc, how)
+    return () => ac.abort()
   }, [open])
   if (!jobs.length) return null
   const run = jobs.filter((j) => j.state === 'running'), cur = run[0], bad = jobs.some((j) => j.state === 'error' || j.errors?.length)

@@ -1,5 +1,6 @@
 """Synthetic files for the imaging tests: a Bayer DNG that LibRaw accepts, and an EXIF JPEG."""
 import io
+import math
 import os
 import struct
 import sys
@@ -9,7 +10,7 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from ephoto import encode  # noqa: E402
+from ephoto import color, encode  # noqa: E402
 
 SAMPLES = Path(__file__).resolve().parents[2] / "samples"
 XYZ_TO_CAM = [1.3426, -0.6334, -0.1177, -0.4244, 1.2136, 0.2371, -0.0580, 0.1303, 0.5980]
@@ -21,6 +22,25 @@ def sample(name: str) -> str:
     if not p.exists():
         pytest.skip(f"sample {name} is not here")
     return str(p)
+
+
+def temp_tint_to_xyz(temp: float, tint: float) -> np.ndarray:
+    """XYZ (Y = 1) of the illuminant described by temp (K) and tint, as the engine computes it (docs/COLOR.md)."""
+    t = min(max(float(temp), color.TEMP_MIN), color.TEMP_MAX)
+    u, v, du, dv = color.locus(t)
+    ln = math.hypot(du, dv)
+    duv = float(tint) / color.TINT_SCALE
+    u += duv * dv / ln
+    v -= duv * du / ln
+    # x = 3u/(2u-8v+4), y = 2v/(2u-8v+4)  =>  X/Y = x/y, Z/Y = (1-x-y)/y
+    return np.array([1.5 * u / v, 1.0, (2.0 - 0.5 * u - 5.0 * v) / v])
+
+
+def temp_tint_to_mul(temp: float, tint: float, xyz_to_cam) -> np.ndarray:
+    """Camera multipliers (green = 1) that make the illuminant neutral, as the engine computes them."""
+    cam = np.asarray(xyz_to_cam, float).reshape(3, 3) @ temp_tint_to_xyz(temp, tint)
+    cam = np.maximum(cam, 0.02 * cam[1])
+    return cam[1] / cam
 
 
 def write_dng(path, cam: np.ndarray, neutral=(0.5, 1.0, 0.6), orientation=1, black=512, white=15000) -> str:

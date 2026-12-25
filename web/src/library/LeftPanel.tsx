@@ -1,14 +1,15 @@
 import { useMemo, useState } from 'react'
 import { ChevronRight, Clock, Flag, FolderClosed, Images, Layers, Plus, SlidersHorizontal, WandSparkles, X } from 'lucide-react'
-import { useLibrary, type LibrarySource, matches } from '../state/library'
+import { inSource, members, useLib, useLibrary, type LibrarySource } from '../state/library'
 import { EMPTY_FILTER, type Collection } from '../types/models'
-import { Button, IconButton, Section, TextField, useMenu } from '../ui/kit'
+import { Button, IconButton, Section, TextField, useMenu, useOpen } from '../ui/kit'
 import { openExport, openBatch } from '../shell/dialogs'
 import { dragging, isPhotoDrag } from './dnd'
 import { buildTree, type FolderNode } from './tree'
 import { filterCount } from './FilterBar'
 import * as act from './actions'
 
+const CATALOG = [['all', 'All photos', Images], ['lastImport', 'Last import', Clock], ['picks', 'Picks', Flag], ['rejects', 'Rejects', X], ['edited', 'Edited', SlidersHorizontal]] as const
 const same = (a: LibrarySource, b: LibrarySource) => a.kind === b.kind && (a as any).path === (b as any).path && (a as any).id === (b as any).id
 const go = (s: LibrarySource) => { const l = useLibrary.getState(); l.setSource(s); if (l.view === 'compare' || l.view === 'loupe') l.setView('grid') }
 
@@ -19,11 +20,10 @@ function Item({ src, icon, name, count, depth = 0, children, ...rest }: { src: L
 }
 
 function Folder({ n, depth }: { n: FolderNode; depth: number }) {
-  const k = 'ephoto.dir.' + n.path
-  const [open, setOpen] = useState(() => { const v = localStorage.getItem(k); return v === null ? depth < 1 : v === '1' })
+  const [open, toggle] = useOpen('ephoto.dir.' + n.path, depth < 1)
   return <>
     <Item src={{ kind: 'folder', path: n.path }} icon={<FolderClosed size={14} />} name={n.name} count={n.count} depth={depth}>
-      {n.children.length ? <button type="button" className={`tw${open ? ' open' : ''}`} aria-label={`${open ? 'Close' : 'Open'} ${n.name}`} aria-expanded={open} onClick={() => { localStorage.setItem(k, open ? '0' : '1'); setOpen(!open) }}><ChevronRight size={12} /></button> : <span className="tw" />}
+      {n.children.length ? <button type="button" className={`tw${open ? ' open' : ''}`} aria-label={`${open ? 'Close' : 'Open'} ${n.name}`} aria-expanded={open} onClick={toggle}><ChevronRight size={12} /></button> : <span className="tw" />}
     </Item>
     {open && n.children.map((c) => <Folder key={c.path} n={c} depth={depth + 1} />)}
   </>
@@ -32,7 +32,7 @@ function Folder({ n, depth }: { n: FolderNode; depth: number }) {
 function CollectionItem({ c, count, onRename }: { c: Collection; count: number; onRename(): void }) {
   const [over, setOver] = useState(false)
   const menu = useMenu()
-  const ids = () => { const p = useLibrary.getState().photos; return c.kind === 'smart' && c.rules ? [...p.values()].filter((x) => matches(x, c.rules!)).map((x) => x.id) : c.photoIds.filter((i) => p.has(i)) }
+  const ids = () => members(c, useLibrary.getState().photos).map((p) => p.id)
   const drop = c.kind === 'manual' ? {
     onDragOver: (e: React.DragEvent) => { if (isPhotoDrag(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; setOver(true) } }, onDragLeave: () => setOver(false),
     onDrop: (e: React.DragEvent) => { e.preventDefault(); setOver(false); if (dragging) void act.addToCollection(c.id, dragging) },
@@ -46,18 +46,12 @@ function CollectionItem({ c, count, onRename }: { c: Collection; count: number; 
 }
 
 export function LeftPanel() {
-  const photos = useLibrary((s) => s.photos), collections = useLibrary((s) => s.collections), hasSel = useLibrary((s) => s.selection.size), filter = useLibrary((s) => s.filter)
+  const { photos, collections, filter } = useLib('photos', 'collections', 'filter'), hasSel = useLibrary((s) => s.selection.size)
   const [naming, setNaming] = useState<{ kind: 'manual' | 'smart'; id?: string; name: string } | null>(null)
   const menu = useMenu()
-  const counts = useMemo(() => {
-    let picks = 0, rejects = 0, edited = 0, lastAt = '', lastId = ''
-    for (const p of photos.values()) { if (p.flag === 'pick') picks++; else if (p.flag === 'reject') rejects++; if (p.edited) edited++; if (p.importedAt > lastAt) { lastAt = p.importedAt; lastId = p.importId } }
-    let last = 0; for (const p of photos.values()) if (p.importId === lastId) last++
-    return { all: photos.size, picks, rejects, edited, last }
-  }, [photos])
-  const folderSig = useMemo(() => { const f: string[] = []; for (const p of photos.values()) f.push(p.folder); return f }, [photos])
-  const tree = useMemo(() => buildTree(folderSig), [folderSig])
-  const colCounts = useMemo(() => new Map(collections.map((c) => { let n = 0; if (c.kind === 'smart' && c.rules) { for (const p of photos.values()) if (matches(p, c.rules)) n++ } else for (const id of c.photoIds) if (photos.has(id)) n++; return [c.id, n] })), [collections, photos])
+  const counts = useMemo(() => CATALOG.map(([kind]) => inSource(photos, { kind }).length), [photos])
+  const tree = useMemo(() => buildTree([...photos.values()].map((p) => p.folder)), [photos])
+  const colCounts = useMemo(() => new Map(collections.map((c) => [c.id, members(c, photos).length])), [collections, photos])
   const create = async () => {
     const n = naming, name = n?.name.trim(); setNaming(null)
     if (!n || !name) return
@@ -72,11 +66,7 @@ export function LeftPanel() {
   const n = filterCount(filter)
   return <nav className="panel left" aria-label="Sources">
     <Section id="lib.catalog" title="Catalog">
-      <Item src={{ kind: 'all' }} icon={<Images size={14} />} name="All photos" count={counts.all} />
-      <Item src={{ kind: 'lastImport' }} icon={<Clock size={14} />} name="Last import" count={counts.last} />
-      <Item src={{ kind: 'picks' }} icon={<Flag size={14} />} name="Picks" count={counts.picks} />
-      <Item src={{ kind: 'rejects' }} icon={<X size={14} />} name="Rejects" count={counts.rejects} />
-      <Item src={{ kind: 'edited' }} icon={<SlidersHorizontal size={14} />} name="Edited" count={counts.edited} />
+      {CATALOG.map(([kind, name, Icon], i) => <Item key={kind} src={{ kind }} icon={<Icon size={14} />} name={name} count={counts[i]} />)}
     </Section>
     <Section id="lib.folders" title="Folders">
       {tree.length ? tree.map((t) => <Folder key={t.path} n={t} depth={0} />) : <p className="hint">Folders appear here once you add photos.</p>}

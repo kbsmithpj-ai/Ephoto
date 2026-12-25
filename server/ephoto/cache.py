@@ -74,19 +74,15 @@ class PixelCache:
             mine = fut is None
             if mine:
                 fut = self._flight[key] = Future()
-        if not mine:
-            return fut.result()
-        try:
-            r = fn()
-        except BaseException as e:
+        if mine:
+            try:
+                tell, r = fut.set_result, fn()
+            except BaseException as e:
+                tell, r = fut.set_exception, e
             with self._lock:
                 self._flight.pop(key, None)
-            fut.set_exception(e)
-            raise
-        with self._lock:
-            self._flight.pop(key, None)
-        fut.set_result(r)
-        return r
+            tell(r)
+        return fut.result()
 
     def get(self, key: str, make: Callable[[], np.ndarray], store: bool = True) -> np.ndarray:
         a = self.peek(key)

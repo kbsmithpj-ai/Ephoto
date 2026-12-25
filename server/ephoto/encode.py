@@ -6,15 +6,21 @@ temporary name and moved into place, and neither the source photo nor any other 
 from __future__ import annotations
 
 import io
+import mmap
 import os
 import re
 import secrets
 import struct
 import threading
+import unicodedata
 import zlib
 from collections import OrderedDict
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from fractions import Fraction
 from functools import lru_cache
+from itertools import accumulate, count
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -38,9 +44,8 @@ def icc_profile(space: str) -> bytes:
         "display-p3": ("Display P3", color.P3_TO_XYZ, None),
         "adobe-rgb": ("Compatible with Adobe RGB (1998)", color.ADOBE_TO_XYZ, 563 / 256),
     }[space]
-    d65 = (0.3127 / 0.3290, 1.0, 0.3583 / 0.3290)
     d50 = (0.9642, 1.0, 0.8249)
-    chad = color.bradford(d65, d50)
+    chad = color.bradford(color.D65, d50)
     prim = chad @ mat
     prim[:, 2] += np.array(d50) - prim.sum(axis=1)  # columns add up to the white point exactly
     s15 = lambda v: struct.pack(">i", int(round(float(v) * 65536)))
@@ -63,8 +68,7 @@ def icc_profile(space: str) -> bytes:
             seen[body] = at + len(data)
             data += body + b"\0" * (-len(body) % 4)
         table += struct.pack(">4sII", sig, seen[body], len(body))
-    head = struct.pack(">I4sI4s4s4s6H4s4sI4s4sQI", at + len(data), b"\0\0\0\0", 0x04200000, b"mntr", b"RGB ", b"XYZ ",
-                       2026, 1, 1, 0, 0, 0, b"acsp", b"\0\0\0\0", 0, b"\0\0\0\0", b"\0\0\0\0", 0, 0)
+    head = struct.pack(">I4xI4s4s4s6H4s28x", at + len(data), 0x04200000, b"mntr", b"RGB ", b"XYZ ", 2026, 1, 1, 0, 0, 0, b"acsp")
     head += b"".join(s15(v) for v in d50) + b"\0" * 48
     return head + struct.pack(">I", len(tags)) + table + data
 
@@ -72,35 +76,19 @@ def icc_profile(space: str) -> bytes:
 # ------------------------------------------------------------------ EXIF
 # An entry is (TIFF type, count, little-endian bytes): copied without interpreting, so nothing is lost or rounded.
 Entry = tuple[int, int, bytes]
-_UNIT = {1: 1, 2: 1, 3: 2, 4: 4, 5: 4, 6: 1, 7: 1, 8: 2, 9: 4, 10: 4, 11: 4, 12: 8, 13: 4}
-_SIZE = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 13: 4}
-_IFD0_KEEP = (0x010E, 0x010F, 0x0110, 0x0132, 0x013B, 0x8298, 0x4746)
+# caption, copyright and rating come from the catalog, where the user may have changed or cleared them
+_IFD0_KEEP = (0x010F, 0x0110, 0x0132, 0x013B)
 # maker note (body-specific, holds serial numbers and face positions), interop pointer, sizes and colour space (rewritten below)
 _EXIF_DROP = {0x927C, 0xA005, 0xA002, 0xA003, 0xA001, 0x9102}
 
 
-def _raw_ifd(buf, base: int, off: int, e: str) -> dict[int, Entry]:
+def _entries(t: fuji.Tiff, off: int) -> dict[int, Entry]:
     out: dict[int, Entry] = {}
-    p = base + off
-    if off <= 0 or p + 2 > len(buf):
-        return out
-    n = struct.unpack_from(e + "H", buf, p)[0]
-    if n > 1000 or p + 2 + 12 * n > len(buf):
-        return out
-    for i in range(n):
-        q = p + 2 + 12 * i
-        tag, typ, cnt = struct.unpack_from(e + "HHI", buf, q)
-        size = _SIZE.get(typ, 0) * cnt
-        if not size or size > 1 << 16:
-            continue
-        at = q + 8 if size <= 4 else base + struct.unpack_from(e + "I", buf, q + 8)[0]
-        if at + size > len(buf):
-            continue
-        raw = bytes(buf[at:at + size])
-        if e == ">" and _UNIT[typ] > 1:
-            raw = np.frombuffer(raw, f">u{_UNIT[typ]}").astype(f"<u{_UNIT[typ]}").tobytes()
-        if typ == 2:  # cameras pad texts with zeros
-            raw = raw.split(b"\0")[0] + b"\0"
+    for tag, typ, cnt, raw in t.entries(off):
+        if t.e == ">":
+            raw = np.frombuffer(raw, f"u{struct.calcsize(fuji.TYPES[typ][0])}").byteswap().tobytes()
+        if typ == 2:  # cameras pad texts with zeros and blanks
+            raw = raw.split(b"\0")[0].rstrip() + b"\0"
             cnt = len(raw)
         out[tag] = (typ, cnt, raw)
     return out
@@ -108,24 +96,20 @@ def _raw_ifd(buf, base: int, off: int, e: str) -> dict[int, Entry]:
 
 def _source_exif(path: str) -> tuple[dict, dict, dict]:
     """(IFD0, Exif, GPS) entries of the original; empty when it has none or cannot be read."""
-    import mmap
     try:
-        m = fuji.load_meta(path)
-        if m.exif_block:
-            with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:
-                return _split_exif(buf, m.exif_block[0])
-        with Image.open(path) as im:
-            b = im.info.get("exif") or b""
-        b = b[6:] if b[:6] == b"Exif\0\0" else b
-        return _split_exif(b, 0) if b else ({}, {}, {})
+        block = fuji.load_meta(path).exif_block
+        if not block:
+            with Image.open(path) as im:
+                return _split_exif(fuji.Tiff((im.info.get("exif") or b"").removeprefix(b"Exif\0\0")))
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:
+            return _split_exif(fuji.Tiff(buf, block[0], sum(block)))
     except Exception:
         return {}, {}, {}
 
 
-def _split_exif(buf, base: int) -> tuple[dict, dict, dict]:
-    t = fuji.Tiff(buf, base)
-    ifd0 = _raw_ifd(buf, base, t.first, t.e)
-    sub = lambda tag: _raw_ifd(buf, base, struct.unpack("<I", ifd0[tag][2][:4])[0], t.e) if tag in ifd0 else {}
+def _split_exif(t: fuji.Tiff) -> tuple[dict, dict, dict]:
+    ifd0 = _entries(t, t.first)
+    sub = lambda tag: _entries(t, struct.unpack("<I", ifd0[tag][2][:4])[0]) if tag in ifd0 else {}
     return ifd0, sub(0x8769), sub(0x8825)
 
 
@@ -138,46 +122,38 @@ _short = lambda *v: (3, len(v), struct.pack(f"<{len(v)}H", *v))
 _long = lambda *v: (4, len(v), struct.pack(f"<{len(v)}I", *v))
 
 
-def _rational(x: float, den: int = 1000) -> Entry:
-    n = round(x * den)
-    return 5, 1, struct.pack("<II", max(n, 0), den)
+def _rational(x: float | str) -> Entry:
+    """From a number or a text such as "1/250"."""
+    f = Fraction(x).limit_denominator(100000)
+    return 5, 1, struct.pack("<II", f.numerator, f.denominator)
+
+
+# the essentials, rebuilt from the catalog for originals whose EXIF can't be read (CR3)
+_FROM_CATALOG = {
+    0x8827: ("iso", lambda v: _short(min(int(v), 65535))), 0x829D: ("aperture", _rational), 0x920A: ("focal", _rational),
+    0x829A: ("shutter", _rational), 0x9003: ("takenAt", lambda v: _ascii(v[:19].replace("-", ":").replace("T", " "))),
+}
 
 
 def _exif_parts(path: str, photo: dict, settings: dict, w: int, h: int) -> tuple[dict, dict, dict] | None:
     mode = settings.get("metadata", "all")
     if mode == "none":
         return None
-    src0, sexif, sgps = _source_exif(path)
-    ifd0: dict[int, Entry] = {}
-    exif: dict[int, Entry] = {}
-    gps: dict[int, Entry] = {}
+    src0, exif, gps = _source_exif(path)
+    ifd0 = {t: src0[t] for t in (_IFD0_KEEP if mode == "all" else (0x013B,)) if t in src0 and src0[t][2] != b"\0"}
     if mode == "all":
-        ifd0 = {t: v for t, v in src0.items() if t in _IFD0_KEEP}
-        exif = {t: v for t, v in sexif.items() if t not in _EXIF_DROP}
-        gps = {} if settings.get("stripGps") else dict(sgps)
+        exif = {t: v for t, v in exif.items() if t not in _EXIF_DROP}
+        if settings.get("stripGps"):
+            gps = {}
         if 0x0110 not in ifd0 and photo.get("camera"):
             ifd0[0x0110] = _ascii(photo["camera"])
-        if not exif:  # e.g. CR3: rebuild the essentials from the catalog
-            if photo.get("iso"):
-                exif[0x8827] = _short(min(int(photo["iso"]), 65535))
-            if photo.get("aperture"):
-                exif[0x829D] = _rational(photo["aperture"])
-            if photo.get("focal"):
-                exif[0x920A] = _rational(photo["focal"])
-            g = re.fullmatch(r"(?:1/)?(\d+(?:\.\d+)?)", str(photo.get("shutter") or ""))
-            if g:
-                v = float(g.group(1))
-                if v > 0:
-                    exif[0x829A] = (5, 1, struct.pack("<II", 1, round(v))) if photo["shutter"].startswith("1/") else _rational(v)
-            if photo.get("takenAt"):
-                exif[0x9003] = _ascii(str(photo["takenAt"])[:19].replace("-", ":").replace("T", " "))
-        if photo.get("lens") and 0xA434 not in exif:
-            exif[0xA434] = _ascii(photo["lens"])
+        if not exif:
+            exif = {t: entry(photo[k]) for t, (k, entry) in _FROM_CATALOG.items() if photo.get(k)}
+        if photo.get("lens"):
+            exif.setdefault(0xA434, _ascii(photo["lens"]))
         text = photo.get("caption") or photo.get("title")
         if text:
             ifd0[0x010E] = _ascii(text)
-        elif not ifd0.get(0x010E, (2, 0, b""))[2].strip(b" \0"):
-            ifd0.pop(0x010E, None)
         if photo.get("rating"):
             ifd0[0x4746] = _short(int(photo["rating"]))
         exif[0x9000] = (7, 4, b"0232")
@@ -185,18 +161,9 @@ def _exif_parts(path: str, photo: dict, settings: dict, w: int, h: int) -> tuple
         exif[0xA002], exif[0xA003] = _long(w), _long(h)
         ifd0[0x0112] = _short(1)
     else:
-        for t in (0x013B, 0x8298):
-            if src0.get(t, (2, 0, b""))[2].strip(b" \0"):
-                ifd0[t] = src0[t]
+        exif = gps = {}
     if photo.get("copyright"):
         ifd0[0x8298] = _ascii(photo["copyright"])
-    for t in (0x013B, 0x8298):  # cameras pad these with blanks
-        if t in ifd0:
-            s = ifd0[t][2].split(b"\0")[0].rstrip()
-            if s:
-                ifd0[t] = (2, len(s) + 1, s + b"\0")
-            else:
-                del ifd0[t]
     ifd0[0x0131] = _ascii(SOFTWARE)
     return ifd0, exif, gps
 
@@ -216,74 +183,57 @@ def _put_ifd(entries: dict[int, Entry], at: int) -> bytes:
     return table + b"\0\0\0\0" + data
 
 
-def _exif_block(parts: tuple[dict, dict, dict] | None) -> bytes | None:
+def _put_tree(ifd0: dict, exif: dict, gps: dict, at: int) -> bytes:
+    """IFD0 placed at offset `at`, followed by the Exif and GPS directories it points to."""
+    subs = {tag: d for tag, d in ((0x8769, exif), (0x8825, gps)) if d}
+    ifd0 = {**ifd0, **dict.fromkeys(subs, _long(0))}
+    end, body = at + len(_put_ifd(ifd0, at)), b""
+    for tag, d in subs.items():
+        ifd0[tag] = _long(end + len(body))
+        body += _put_ifd(d, end + len(body))
+    return _put_ifd(ifd0, at) + body
+
+
+def _exif_block(parts: tuple[dict, dict, dict] | None) -> bytes:
     """Stand-alone TIFF block for JPEG, PNG and WebP."""
-    if parts is None:
-        return None
-    ifd0, exif, gps = (dict(p) for p in parts)
-    subs = [(0x8769, exif), (0x8825, gps)]
-    for tag, d in subs:
-        if d:
-            ifd0[tag] = _long(0)
-    at = 8 + len(_put_ifd(ifd0, 8))
-    body = b""
-    for tag, d in subs:
-        if d:
-            ifd0[tag] = _long(at)
-            b = _put_ifd(d, at)
-            body, at = body + b, at + len(b)
-    return b"II*\0" + struct.pack("<I", 8) + _put_ifd(ifd0, 8) + body
+    return b"II*\0\x08\0\0\0" + _put_tree(*parts, 8) if parts else b""
 
 
-def _xmp(photo: dict, settings: dict) -> bytes | None:
+def _xmp(photo: dict, settings: dict) -> bytes:
     mode = settings.get("metadata", "all")
     if mode == "none":
-        return None
-    alt = lambda tag, s: f'<dc:{tag}><rdf:Alt><rdf:li xml:lang="x-default">{escape(s)}</rdf:li></rdf:Alt></dc:{tag}>' if s else ""
-    body = alt("rights", photo.get("copyright") or "")
-    attr = ""
+        return b""
+
+    def alt(tag: str, key: str) -> str:
+        s = photo.get(key)
+        return f'<dc:{tag}><rdf:Alt><rdf:li xml:lang="x-default">{escape(s)}</rdf:li></rdf:Alt></dc:{tag}>' if s else ""
+    body = alt("rights", "copyright")
+    rating = ""
     if mode == "all":
-        body += alt("title", photo.get("title") or "") + alt("description", photo.get("caption") or "")
-        kw = [k for k in photo.get("keywords") or [] if k]
-        if kw:
-            body += "<dc:subject><rdf:Bag>" + "".join(f"<rdf:li>{escape(k)}</rdf:li>" for k in kw) + "</rdf:Bag></dc:subject>"
+        body += alt("title", "title") + alt("description", "caption")
+        keywords = "".join(f"<rdf:li>{escape(k)}</rdf:li>" for k in photo.get("keywords") or [] if k)
+        if keywords:
+            body += f"<dc:subject><rdf:Bag>{keywords}</rdf:Bag></dc:subject>"
         if photo.get("rating"):
-            attr = f' xmp:Rating="{int(photo["rating"])}"'
-    if not body and not attr:
-        return None
+            rating = f' xmp:Rating="{int(photo["rating"])}"'
+    if not body and not rating:
+        return b""
     return ('<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/">'
             '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" '
             'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="http://ns.adobe.com/xap/1.0/"'
-            f'{attr}>{body}</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>').encode("utf-8")
+            f'{rating}>{body}</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>').encode("utf-8")
 
 
 # ------------------------------------------------------------------ watermark
-def _fonts(text: str) -> list[str]:
-    win = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
-    mac, sup = "/System/Library/Fonts", "/System/Library/Fonts/Supplemental"
-    latin = [f"{mac}/HelveticaNeue.ttc", f"{mac}/Helvetica.ttc", f"{sup}/Arial.ttf",
-             rf"{win}\segoeui.ttf", rf"{win}\arial.ttf",
-             "/usr/share/fonts/truetype/inter/Inter-Regular.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-             "/usr/share/fonts/google-noto/NotoSans-Regular.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-             "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-             "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
-             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
-             "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf"]
-    if all(ord(c) < 0x2E80 for c in text):
-        return latin
-    return [f"{mac}/Hiragino Sans GB.ttc", f"{mac}/PingFang.ttc", f"{sup}/Arial Unicode.ttf",
-            rf"{win}\msyh.ttc", rf"{win}\YuGothM.ttc", rf"{win}\malgun.ttf",
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc"] + latin
+_LATIN = ["HelveticaNeue.ttc", "Helvetica.ttc", "Arial.ttf", "segoeui.ttf", "arial.ttf", "Inter-Regular.ttf", "NotoSans-Regular.ttf",
+          "LiberationSans-Regular.ttf", "DejaVuSans.ttf"]
+_ASIAN = ["Hiragino Sans GB.ttc", "PingFang.ttc", "Arial Unicode.ttf", "msyh.ttc", "YuGothM.ttc", "malgun.ttf", "NotoSansCJK-Regular.ttc"]
 
 
 def _font(text: str, size: int):
-    for p in _fonts(text):
-        if os.path.exists(p):
-            try:
-                return ImageFont.truetype(p, size)
-            except OSError:
-                continue
+    for name in _LATIN if all(ord(c) < 0x2E80 for c in text) else _ASIAN + _LATIN:
+        with suppress(OSError):
+            return ImageFont.truetype(name, size)  # looks through the font folders of the system
     return ImageFont.load_default(size)  # Pillow's own typeface
 
 
@@ -305,17 +255,16 @@ def _watermark(px: np.ndarray, wm: dict) -> np.ndarray:
         size = max(8, min(size - 1, int(size * (w - 2 * margin) / (r - l))))
     tw, th = int(r - l) + 1, int(b - t) + 1
     pos = wm.get("position", "br")
-    x = (w - tw) // 2 if pos == "center" else (margin if pos.endswith("l") else w - margin - tw)
-    y = (h - th) // 2 if pos == "center" else (margin if pos.startswith("t") else h - margin - th)
     pad = max(2, size // 3)
+    x = ((w - tw) // 2 if pos == "center" else margin if pos.endswith("l") else w - margin - tw) - pad
+    y = ((h - th) // 2 if pos == "center" else margin if pos.startswith("t") else h - margin - th) - pad
     tile = Image.new("L", (tw + 2 * pad, th + 2 * pad))
     ImageDraw.Draw(tile).multiline_text((pad - l, pad - t), text, font=font, fill=255)
     a = np.asarray(tile, np.float32) / 255
     shade = cv2.GaussianBlur(a, (0, 0), max(1.0, size / 14))
-    x0, y0 = max(x - pad, 0), max(y - pad, 0)
-    x1, y1 = min(x - pad + a.shape[1], w), min(y - pad + a.shape[0], h)
-    sl = np.s_[y0 - (y - pad):y1 - (y - pad), x0 - (x - pad):x1 - (x - pad)]
-    a, shade = a[sl][:, :, None] * alpha, shade[sl][:, :, None] * alpha * 0.45
+    x0, y0, x1, y1 = max(x, 0), max(y, 0), min(x + a.shape[1], w), min(y + a.shape[0], h)
+    part = np.s_[y0 - y:y1 - y, x0 - x:x1 - x, None]
+    a, shade = a[part] * alpha, shade[part] * alpha * 0.45
     top = float(np.iinfo(px.dtype).max)
     out = px.copy()
     v = out[y0:y1, x0:x1].astype(np.float32) * (1 - shade)
@@ -324,101 +273,88 @@ def _watermark(px: np.ndarray, wm: dict) -> np.ndarray:
 
 
 # ------------------------------------------------------------------ formats
-def _to8(px: np.ndarray) -> np.ndarray:
-    return px if px.dtype == np.uint8 else ((px.astype(np.uint32) * 255 + 32895) >> 16).astype(np.uint8)
+_ROWS = 256  # per strip
 
 
-def _jpeg(px, q, icc, exif, xmp) -> bytes:
+def _pillow(px, fmt: str, exif: bytes, xmp: bytes, **options) -> bytes:
     out = io.BytesIO()
-    kw = {k: v for k, v in (("exif", exif and b"Exif\0\0" + exif), ("xmp", xmp)) if v}
-    Image.fromarray(_to8(px)).save(out, "JPEG", quality=q, subsampling=0 if q >= 90 else 2, icc_profile=icc, dpi=(300, 300), **kw)
+    Image.fromarray(px).save(out, fmt, exif=exif and b"Exif\0\0" + exif, xmp=xmp, **options)
     return out.getvalue()
 
 
-def _webp(px, q, icc, exif, xmp) -> bytes:
-    if max(px.shape[:2]) > 16383:
-        raise UserError("WebP pictures can be at most 16383 pixels wide or high. Choose a smaller size or another format.")
-    out = io.BytesIO()
-    kw = {k: v for k, v in (("exif", exif), ("xmp", xmp)) if v}
-    Image.fromarray(_to8(px)).save(out, "WEBP", quality=q, method=4, icc_profile=icc, **kw)
-    return out.getvalue()
-
-
-def _strips(fn, h: int, rows: int) -> list:
+def _strips(fn, h: int) -> list:
+    """fn(first row) for each strip of the picture, in parallel."""
     with ThreadPoolExecutor(min(8, os.cpu_count() or 4)) as ex:
-        return list(ex.map(fn, range(0, h, rows)))
+        return list(ex.map(fn, range(0, h, _ROWS)))
 
 
 def _png(px, icc, exif, xmp) -> bytes:
     """Sub-filtered rows, deflated in parallel strips that join into one stream."""
     h, w = px.shape[:2]
     bits = px.dtype.itemsize * 8
-    bpp, rows = 3 * bits // 8, 256
+    bpp = 3 * bits // 8
 
     def strip(y: int) -> tuple[bytes, bytes]:
-        s = px[y:y + rows]
-        s = np.ascontiguousarray(s if bits == 8 else s.astype(">u2")).view(np.uint8).reshape(s.shape[0], w * bpp)
-        d = np.empty((s.shape[0], 1 + w * bpp), np.uint8)
-        d[:, 0] = 1
-        d[:, 1:1 + bpp] = s[:, :bpp]
-        np.subtract(s[:, bpp:], s[:, :-bpp], out=d[:, 1 + bpp:])
+        s = px[y:y + _ROWS]
+        s = (s if bits == 8 else s.astype(">u2")).reshape(len(s), -1).view(np.uint8)
+        d = np.hstack([np.ones((len(s), 1), np.uint8), s[:, :bpp], s[:, bpp:] - s[:, :-bpp]])
         raw = d.tobytes()
         z = zlib.compressobj(3 if bits == 8 else 1, zlib.DEFLATED, -15)
-        return raw, z.compress(raw) + z.flush(zlib.Z_FINISH if y + rows >= h else zlib.Z_FULL_FLUSH)
-    parts = _strips(strip, h, rows)
+        return raw, z.compress(raw) + z.flush(zlib.Z_FINISH if y + _ROWS >= h else zlib.Z_FULL_FLUSH)
+    parts = _strips(strip, h)
     check = 1
     for raw, _ in parts:
         check = zlib.adler32(raw, check)
     chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(d, zlib.crc32(t)))
-    out = [b"\x89PNG\r\n\x1a\n", chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, bits, 2, 0, 0, 0)),
-           chunk(b"iCCP", b"ICC profile\0\0" + zlib.compress(icc, 9))]
-    if exif:
-        out.append(chunk(b"eXIf", exif))
-    if xmp:
-        out.append(chunk(b"iTXt", b"XML:com.adobe.xmp\0\0\0\0\0" + xmp))
-    out.append(chunk(b"IDAT", b"\x78\x01"))
-    out += [chunk(b"IDAT", z) for _, z in parts]
-    out += [chunk(b"IDAT", struct.pack(">I", check)), chunk(b"IEND", b"")]
-    return b"".join(out)
+    return b"".join([
+        b"\x89PNG\r\n\x1a\n", chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, bits, 2, 0, 0, 0)),
+        chunk(b"iCCP", b"ICC profile\0\0" + zlib.compress(icc, 9)),
+        chunk(b"eXIf", exif) if exif else b"",
+        chunk(b"iTXt", b"XML:com.adobe.xmp\0\0\0\0\0" + xmp) if xmp else b"",
+        chunk(b"IDAT", b"\x78\x01"),
+        *(chunk(b"IDAT", z) for _, z in parts),
+        chunk(b"IDAT", struct.pack(">I", check)), chunk(b"IEND", b""),
+    ])
 
 
 def _tiff(px, icc, parts, xmp) -> bytes:
     """Single-image little-endian TIFF, deflate with horizontal predictor."""
     h, w = px.shape[:2]
     bits = px.dtype.itemsize * 8
-    rows = 256
-
-    def strip(y: int) -> bytes:
-        s = px[y:y + rows].astype(px.dtype.newbyteorder("<"), copy=False)
-        d = s.copy()
-        d[:, 1:] -= s[:, :-1]
-        return zlib.compress(d.tobytes(), 1)
-    strips = _strips(strip, h, rows)
+    strips = _strips(lambda y: zlib.compress(np.diff(px[y:y + _ROWS], axis=1, prepend=px.dtype.type(0)).tobytes(), 1), h)
     ifd0, exif, gps = parts or ({}, {}, {})
-    at, offs = 8, []
-    for s in strips:
-        offs.append(at)
-        at += len(s) + (len(s) & 1)
+    *offs, at = accumulate((len(s) + len(s) % 2 for s in strips), initial=8)
     if at > 0xF0000000:
         raise UserError("That picture is too large for a TIFF file. Choose a smaller size.")
-    body = b"".join(s + b"\0" * (len(s) & 1) for s in strips)
-    tail = b""
     ifd0 = {**ifd0, 0x0100: _long(w), 0x0101: _long(h), 0x0102: _short(bits, bits, bits), 0x0103: _short(8), 0x0106: _short(2),
-            0x0111: _long(*offs), 0x0112: _short(1), 0x0115: _short(3), 0x0116: _long(rows), 0x0117: _long(*map(len, strips)),
-            0x011A: _rational(300, 1), 0x011B: _rational(300, 1), 0x011C: _short(1), 0x0128: _short(2), 0x013D: _short(2),
+            0x0111: _long(*offs), 0x0112: _short(1), 0x0115: _short(3), 0x0116: _long(_ROWS), 0x0117: _long(*map(len, strips)),
+            0x011A: _rational(300), 0x011B: _rational(300), 0x011C: _short(1), 0x0128: _short(2), 0x013D: _short(2),
             0x0153: _short(1, 1, 1), 0x8773: (7, len(icc), icc)}
     if xmp:
         ifd0[0x02BC] = (1, len(xmp), xmp)
-    for tag, d in ((0x8769, exif), (0x8825, gps)):
-        if d:
-            ifd0[tag] = _long(at)
-            b = _put_ifd(d, at)
-            tail, at = tail + b, at + len(b)
-    return b"II*\0" + struct.pack("<I", at) + body + tail + _put_ifd(ifd0, at)
+    body = b"".join(s + b"\0" * (len(s) % 2) for s in strips)
+    return b"II*\0" + struct.pack("<I", at) + body + _put_tree(ifd0, exif, gps, at)
+
+
+def _encode(px: np.ndarray, fmt: str, src_path: str, photo: dict, settings: dict) -> bytes:
+    h, w = px.shape[:2]
+    icc = icc_profile(settings.get("colorSpace", "srgb"))
+    parts, xmp = _exif_parts(src_path, photo, settings, w, h), _xmp(photo, settings)
+    if fmt == "tiff":
+        return _tiff(px, icc, parts, xmp)
+    exif = _exif_block(parts)
+    if fmt == "png":
+        return _png(px, icc, exif, xmp)
+    q = min(max(int(settings.get("quality", 92)), 1), 100)
+    if fmt == "jpeg":
+        return _pillow(px, "JPEG", exif, xmp, quality=q, subsampling=0 if q >= 90 else 2, icc_profile=icc, dpi=(300, 300))
+    if max(w, h) > 16383:
+        raise UserError("WebP pictures can be at most 16383 pixels wide or high. Choose a smaller size or another format.")
+    return _pillow(px, "WEBP", exif, xmp, quality=q, method=4, icc_profile=icc)
 
 
 # ------------------------------------------------------------------ names and files
-_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+_RESERVED = {"con", "prn", "aux", "nul", *(f"{port}{i}" for port in ("com", "lpt") for i in range(1, 10))}
 
 
 def file_stem(naming: str, src_path: str, photo: dict, settings: dict, seq: int) -> str:
@@ -429,7 +365,7 @@ def file_stem(naming: str, src_path: str, photo: dict, settings: dict, seq: int)
         "date": str(photo.get("takenAt") or "")[:10],
         "camera": photo.get("camera") or "",
         "rating": str(int(photo.get("rating") or 0)),
-        "preset": settings.get("presetName") or settings.get("preset") or photo.get("presetName") or photo.get("preset") or "",
+        "preset": settings.get("presetName") or "",
     }
     naming = naming or "{name}"
     gaps = any(not v and "{" + k + "}" in naming.lower() for k, v in values.items())
@@ -437,68 +373,59 @@ def file_stem(naming: str, src_path: str, photo: dict, settings: dict, seq: int)
     s = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", s)
     if gaps:  # an empty token must not leave "name--01" or a trailing dash
         s = re.sub(r"([-_ ])[-_ ]*\1", r"\1", s).strip("-_ ")
-    s = s.strip(" .")
-    while len(s.encode("utf-8")) > 200:
-        s = s[:-1]
-    s = s.rstrip(" .") or "photo"
+    s = s.strip(" .").encode("utf-8")[:200].decode("utf-8", "ignore").rstrip(" .") or "photo"
     return s + "_" if s.split(".")[0].lower() in _RESERVED else s
-
-
-def _same(a: Path, b: str) -> bool:
-    try:
-        return os.path.samefile(a, b)
-    except OSError:
-        return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
 def _protected(target: Path, src_path: str) -> bool:
     """True when `target` must not be replaced: the source itself, or a picture that came out of a camera."""
-    if _same(target, src_path):
-        return True
     try:
+        if os.path.exists(src_path) and os.path.samefile(target, src_path):
+            return True
         m = fuji.load_meta(str(target))
     except (OSError, ValueError):
         return True
-    software = m.ifd0.get(0x0131)
-    return bool(m.is_raf or m.ifd0.get(0x010F) or m.ifd0.get(0x0110)) and not str(software or "").startswith(SOFTWARE)
+    return bool(m.is_raf or m.ifd0.get(0x010F) or m.ifd0.get(0x0110)) and not str(m.ifd0.get(0x0131)).startswith(SOFTWARE)
 
 
-def _reserve(folder: Path, stem: str, ext: str) -> Path:
-    """Creates and returns the first free name. Exclusive creation keeps parallel exports apart."""
-    i = 1
-    while True:
-        p = folder / (f"{stem}.{ext}" if i == 1 else f"{stem}-{i}.{ext}")
-        try:
-            os.close(os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
-            return p
-        except FileExistsError:
-            i += 1
-        except PermissionError:
-            if not p.exists():  # Windows reports a name that is a folder this way
-                raise
-            i += 1
+def _create(p: Path) -> bool:
+    """Makes an empty file; False when the name is taken. Exclusive creation keeps parallel exports apart."""
+    try:
+        os.close(os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+    except FileExistsError:
+        return False
+    except PermissionError:
+        if not p.exists():  # Windows reports a name that is a folder this way
+            raise
+        return False
+    return True
+
+
+def _names(folder: Path, stem: str, ext: str) -> Iterator[Path]:
+    """name, name-2, name-3…"""
+    yield folder / f"{stem}.{ext}"
+    for i in count(2):
+        yield folder / f"{stem}-{i}.{ext}"
 
 
 _runs: "OrderedDict[str, set[str]]" = OrderedDict()
 _runs_lock = threading.Lock()
 
 
-def _claim(run: str, folder: Path, stem: str, ext: str) -> Path:
-    """The first of name, name-2, name-3… that no other photo of this export run has used."""
-    first = folder / f"{stem}.{ext}"
-    if not run:
-        return first
+def _claim(run: str, folder: Path, stem: str, ext: str, create: bool = False) -> Path:
+    """The first name that no other photo of this export run has used; with `create`, that is also free on the disk and now taken."""
     with _runs_lock:
-        used = _runs.setdefault(run, set())
-        _runs.move_to_end(run)
+        used = _runs.setdefault(run, set()) if run else set()
+        if run:
+            _runs.move_to_end(run)
         while len(_runs) > 16:
             _runs.popitem(last=False)
-        i, p = 1, first
-        while os.path.abspath(p).casefold() in used:
-            i += 1
-            p = folder / f"{stem}-{i}.{ext}"
-        used.add(os.path.abspath(p).casefold())
-        return p
+        for p in _names(folder, stem, ext):
+            # Mac disks treat upper and lower case, and the two ways to write é, as the same name
+            key = unicodedata.normalize("NFC", os.path.abspath(p)).casefold()
+            if key not in used and (not create or _create(p)):
+                used.add(key)
+                return p
 
 
 def export_image(pixels: np.ndarray, src_path: str, photo: dict, settings: dict, seq: int) -> dict:
@@ -509,47 +436,29 @@ def export_image(pixels: np.ndarray, src_path: str, photo: dict, settings: dict,
     fmt = settings.get("format", "jpeg")
     if fmt not in _EXT:
         raise UserError(f"Ephoto can’t write {fmt} files.")
-    if fmt in ("jpeg", "webp") or int(settings.get("bits", 8)) == 8:
-        px = _to8(px)
     px = np.ascontiguousarray(px)
+    if px.dtype == np.uint16 and (fmt in ("jpeg", "webp") or int(settings.get("bits", 8)) == 8):
+        px = cv2.convertScaleAbs(px, alpha=1 / 257)
     dest = str(settings.get("dest") or "").strip()
-    beside = Path(src_path).parent
-    folder = beside / os.path.expanduser(dest) if dest else beside / "Exports"
+    folder = Path(src_path).parent / os.path.expanduser(dest or "Exports")
     folder.mkdir(parents=True, exist_ok=True)
-    stem, ext = file_stem(settings.get("naming") or "{name}", src_path, photo, settings, seq), _EXT[fmt]
-    conflict = settings.get("conflict", "rename")
+    run, conflict = str(settings.get("run") or ""), settings.get("conflict", "rename")
+    name = folder, file_stem(settings.get("naming", ""), src_path, photo, settings, seq), _EXT[fmt]
     # photos of one export that share a name are numbered, whatever happens to files that were there before
-    target = _claim(str(settings.get("run") or ""), folder, stem, ext) if conflict != "rename" else folder / f"{stem}.{ext}"
+    target = _claim(run, *name)
     if conflict == "skip" and target.exists():
         return {"path": str(target), "bytes": target.stat().st_size, "skipped": True}
-    reserved = None
-    if conflict != "overwrite" or (target.exists() and _protected(target, src_path)):
-        target = reserved = _reserve(folder, stem, ext)
-        with _runs_lock:
-            if (used := _runs.get(str(settings.get("run") or ""))) is not None:
-                used.add(os.path.abspath(target).casefold())
+    data = _encode(_watermark(px, settings.get("watermark") or {}), fmt, src_path, photo, settings)
+    replace = conflict == "overwrite" and not (target.exists() and _protected(target, src_path))
+    if not replace and not _create(target):
+        target = _claim(run, *name, create=True)
     tmp = folder / f".{target.name}.{secrets.token_hex(4)}.part"
     try:
-        px = _watermark(px, settings.get("watermark") or {})
-        icc = icc_profile(settings.get("colorSpace", "srgb"))
-        h, w = px.shape[:2]
-        parts, xmp = _exif_parts(src_path, photo, settings, w, h), _xmp(photo, settings)
-        q = min(max(int(settings.get("quality", 92)), 1), 100)
-        if fmt == "tiff":
-            data = _tiff(px, icc, parts, xmp)
-        elif fmt == "png":
-            data = _png(px, icc, _exif_block(parts), xmp)
-        else:
-            data = (_jpeg if fmt == "jpeg" else _webp)(px, q, icc, _exif_block(parts), xmp)
-        with open(tmp, "wb") as f:
-            f.write(data)
+        tmp.write_bytes(data)
         os.replace(tmp, target)
     except BaseException:
-        for p in (tmp, reserved):
-            if p is not None:
-                try:
-                    os.unlink(p)
-                except OSError:
-                    pass
+        for p in (tmp,) if replace else (tmp, target):
+            with suppress(OSError):
+                os.unlink(p)
         raise
     return {"path": str(target), "bytes": len(data), "skipped": False}

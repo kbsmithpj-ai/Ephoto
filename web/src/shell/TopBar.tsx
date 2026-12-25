@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react'
 import { CircleHelp, FolderPlus, Search, Settings2, Upload, X } from 'lucide-react'
-import { useLibrary } from '../state/library'
+import { useLib, useLibrary } from '../state/library'
 import { Button, IconButton } from '../ui/kit'
 import { openExport, openImport, openSettings, openShortcuts } from './dialogs'
 import { Jobs } from './Jobs'
 import { goDevelop, goGrid } from './nav'
 
 function SearchBox() {
-  const text = useLibrary((s) => s.filter.text), set = useLibrary((s) => s.setFilter)
+  const { filter: { text }, setFilter: set } = useLib('filter', 'setFilter')
   const [v, setV] = useState(text)
   useEffect(() => setV(text), [text])
   useEffect(() => { if (v === text) return; const t = setTimeout(() => set({ text: v }), 120); return () => clearTimeout(t) }, [v])

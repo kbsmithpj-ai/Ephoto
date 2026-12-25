@@ -1,5 +1,6 @@
 import type { CurvePoints, EditParams, GradeWheel } from '../types/edits'
 import { defaultEdit } from '../types/edits'
+import { clamp, num } from '../engine/math'
 import type { Preset } from '../types/models'
 /** built-in presets, and preset groups in display order */
 export { BUILTIN_PRESETS, PRESET_GROUPS } from './builtin'
@@ -12,7 +13,7 @@ const LIMIT: Record<string, [number, number]> = {
 const ZERO_UP = /^(detail\.sharpen\.(detail|masking)|detail\.noise\..*|lens\.defringe|effects\.(grain\..*|halation|bloom|fade|vignette\.(midpoint|feather))|grade\.blending)$/
 const clampAt = (path: string, v: number): number => {
   const [lo, hi] = LIMIT[path] ?? (ZERO_UP.test(path) ? [0, 100] : [-100, 100])
-  return Math.min(hi, Math.max(lo, v))
+  return clamp(v, lo, hi)
 }
 const tidy = (v: number): number => Math.round(v * 1000) / 1000 || 0
 
@@ -37,15 +38,14 @@ export function curveAt(p: CurvePoints, x: number): number {
   return (2 * t3 - 3 * t2 + 1) * p[i][1] + (t3 - 2 * t2 + t) * h * tan(i) + (-2 * t3 + 3 * t2) * p[i + 1][1] + (t3 - t2) * h * tan(i + 1)
 }
 function mixCurve(cur: CurvePoints, to: CurvePoints, a: number): CurvePoints {
-  const plain = (c: CurvePoints) => c.length === 2 && c[0][0] === 0 && c[0][1] === 0 && c[1][0] === 1 && c[1][1] === 1
   if (a === 1) return structuredClone(to)
-  const xs = [...new Set([...to.map((p) => p[0]), ...(a < 1 && !plain(cur) ? cur.map((p) => p[0]) : [])])].sort((x, y) => x - y)
-  return xs.map((x) => [x, tidy(Math.min(1, Math.max(0, mix(plain(cur) ? x : curveAt(cur, x), curveAt(to, x), x, a))))])
+  const plain = cur.join() === '0,0,1,1', xs = [...new Set([...to, ...(a < 1 && !plain ? cur : [])].map((p) => p[0]))].sort((x, y) => x - y)
+  return xs.map((x) => [x, tidy(clamp(mix(plain ? x : curveAt(cur, x), curveAt(to, x), x, a), 0, 1))])
 }
 /** hue is an angle, so tints blend as vectors: half of "blue" is a weaker blue, not a different hue */
 function mixWheel(cur: GradeWheel, to: Partial<GradeWheel>, a: number): GradeWheel {
   const t = { ...cur, ...to }, rad = Math.PI / 180
-  const x = mix(cur.sat * Math.cos(cur.hue * rad), t.sat * Math.cos(t.hue * rad), 0, a), y = mix(cur.sat * Math.sin(cur.hue * rad), t.sat * Math.sin(t.hue * rad), 0, a)
+  const [x, y] = [Math.cos, Math.sin].map((f) => mix(cur.sat * f(cur.hue * rad), t.sat * f(t.hue * rad), 0, a))
   const sat = Math.min(100, Math.hypot(x, y))
   return { hue: sat < 1e-6 ? t.hue : tidy(((Math.atan2(y, x) / rad) + 360) % 360), sat: tidy(sat), lum: tidy(clampAt('', mix(cur.lum, t.lum, 0, a))) }
 }
@@ -60,7 +60,7 @@ const REPLACE = new Set(['crop', 'orient', 'heals', 'masks'])
  * Choices (which look, on/off switches, white balance mode, crop, masks) switch as soon as amount > 0. Pure.
  */
 export function applyPreset(edit: EditParams, p: Preset, amount = 100): EditParams {
-  const a = Math.min(200, Math.max(0, Number.isFinite(amount) ? amount : 100)) / 100
+  const a = clamp(num(amount, 100), 0, 200) / 100
   if (a === 0) return edit
   const neutral = defaultEdit()
   const walk = (cur: any, to: any, def: any, path: string): any => {
@@ -78,9 +78,9 @@ export function applyPreset(edit: EditParams, p: Preset, amount = 100): EditPara
     const to: any = p.edit[k]
     if (k === 'v' || to === undefined) continue
     if (k === 'look') {
-      const id = to.id ?? edit.look.id, full = to.amount ?? 100
       // same look: move its strength; different look: fade it in from Standard
-      out.look = { id, amount: tidy(clampAt('look.amount', id === edit.look.id ? (a <= 1 ? mix(edit.look.amount, full, 0, a) : full * a) : full * a)) }
+      const id = to.id ?? edit.look.id
+      out.look = { id, amount: tidy(clampAt('look.amount', mix(id === edit.look.id ? edit.look.amount : 0, to.amount ?? 100, 0, a))) }
     } else if (k === 'wb') {
       // the stored temp / tint mean nothing unless the photo is already on custom white balance
       out.wb = to.mode === 'custom' && edit.wb.mode === 'custom' ? walk(edit.wb, to, neutral.wb, 'wb') : { ...edit.wb, ...to }

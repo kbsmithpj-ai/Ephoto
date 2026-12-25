@@ -4,7 +4,7 @@ import { fmtBytes } from '../library/format'
 import type { ModelAddon } from '../types/models'
 import { Button, Dialog, Progress, TextField, Toggle } from '../ui/kit'
 import { toast } from '../ui/toast'
-import { cancelJob, putJob, refreshConfig, saveSettings, useSession, whenJobEnds } from './session'
+import { cancelJob, putJob, refreshConfig, saveSettings, showFolder, useSession, whenJobEnds } from './session'
 import { joinPath } from './FolderBrowser'
 
 const HELPS: Record<ModelAddon['purpose'], string> = { subject: 'Cleaner subject masks, especially around hair and fine edges.', object: 'Select an object in Develop by clicking on it.', inpaint: 'Erases large objects and rebuilds what was behind them.', face: 'Finds faces for portrait retouching.' }
@@ -13,25 +13,22 @@ const jobOf = new Map<string, string>()
 
 function Addon({ m, reload }: { m: ModelAddon; reload(): Promise<void> }) {
   const [busy, setBusy] = useState(false)
+  const run = async (work: () => Promise<unknown>, failed: string) => {
+    setBusy(true)
+    try { await work() } catch (e) { toast.error(`${m.title} wasn’t ${failed}`, e) }
+    setBusy(false); await reload(); void refreshConfig().catch(() => {})
+  }
   const job = useSession((s) => s.jobs.find((j) => j.kind === 'model' && j.state === 'running' && (j.id === jobOf.get(m.name) || j.title.includes(m.title))))
   const running = !!job || m.downloading
   // the list was read while a download was under way: read it again when that download ends
   useEffect(() => { if (!job) return; return () => { void reload() } }, [job?.id])
-  const download = async () => {
-    setBusy(true)
-    try {
-      const j = await api.downloadModel(m.name)
-      jobOf.set(m.name, j.id); putJob(j); setBusy(false)
-      const end = await whenJobEnds(j.id)
-      if (end.state === 'done') toast.success(`${m.title} is ready`); else if (end.state === 'error') toast.error(`${m.title} wasn’t downloaded`, end.message || 'Check your internet connection and try again.')
-    } catch (e) { toast.error(`${m.title} wasn’t downloaded`, (e as Error).message) }
-    setBusy(false); await reload(); void refreshConfig().catch(() => {})
-  }
-  const remove = async () => {
-    setBusy(true)
-    try { await api.removeModel(m.name); toast.success(`${m.title} removed`, `${fmtBytes(m.bytes)} freed.`) } catch (e) { toast.error(`${m.title} wasn’t removed`, (e as Error).message) }
-    setBusy(false); await reload(); void refreshConfig().catch(() => {})
-  }
+  const download = () => run(async () => {
+    const j = await api.downloadModel(m.name)
+    jobOf.set(m.name, j.id); putJob(j); setBusy(false)
+    const end = await whenJobEnds(j.id)
+    if (end.state === 'done') toast.success(`${m.title} is ready`); else if (end.state === 'error') throw new Error(end.message || 'Check your internet connection and try again.')
+  }, 'downloaded')
+  const remove = () => run(async () => { await api.removeModel(m.name); toast.success(`${m.title} removed`, `${fmtBytes(m.bytes)} freed.`) }, 'removed')
   return <div className="where"><div><b>{m.title}</b><p>{HELPS[m.purpose]}</p>
     {running ? <><Progress value={job?.total ? job.done / job.total : null} label={`Downloading ${m.title}`} /><p className="num">{job?.total ? `${fmtBytes(job.done)} of ${fmtBytes(job.total)}` : 'Downloading'}</p></> : <p className="num">{fmtBytes(m.bytes)}{m.installed ? ', installed' : ''}</p>}</div>
     {running ? <Button size="sm" disabled={!job} aria-label={`Cancel downloading ${m.title}`} onClick={() => job && cancelJob(job)}>Cancel</Button>
@@ -57,12 +54,11 @@ export function SettingsDialog({ onClose }: { onClose(): void }) {
   const clear = async () => {
     const was = cfg?.cacheBytes ?? 0
     setBusy(true)
-    try { await api.clearCache(); await refreshConfig(); toast.success('Preview cache cleared', was ? `${fmtBytes(was)} freed. Photos take a moment longer to open the first time.` : undefined) } catch (e) { toast.error('Couldn’t clear the cache', (e as Error).message) }
+    try { await api.clearCache(); await refreshConfig(); toast.success('Preview cache cleared', was ? `${fmtBytes(was)} freed. Photos take a moment longer to open the first time.` : undefined) } catch (e) { toast.error('Couldn’t clear the cache', e) }
     setBusy(false)
   }
-  const open = (path: string) => void api.revealPath(path).catch((e) => toast.error('Couldn’t open the folder', (e as Error).message))
   const dir = cfg?.dataDir ?? ''
-  const where = (name: string, path: string, note: string) => <div className="where"><div><b>{name}</b><span title={path}>{path}</span><p>{note}</p></div><Button size="sm" onClick={() => open(path)}>Open folder</Button></div>
+  const where = (name: string, path: string, note: string) => <div className="where"><div><b>{name}</b><span title={path}>{path}</span><p>{note}</p></div><Button size="sm" onClick={() => showFolder(path)}>Open folder</Button></div>
   return <Dialog title="Settings" onClose={close} width={560} footer={<Button onClick={close}>Close</Button>}>
     <div className="set">
       <section><h3>Editing</h3>

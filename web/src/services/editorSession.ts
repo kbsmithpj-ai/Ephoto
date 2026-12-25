@@ -18,9 +18,8 @@
  * x / y everywhere are canvas device px (CSS px * devicePixelRatio), origin top left.
  */
 import { api } from '../api/client'
-import type { EngineX, Histogram, RenderOptions, ViewState } from '../engine'
-import { createEngine } from '../engine'
-import { getLookLut } from '../looks'
+import type { Histogram, Picked, RenderOptions, ViewState } from '../engine'
+import { Engine } from '../engine'
 import { aiMaskCache } from '../state/develop'
 import type { EditParams, HealOp } from '../types/edits'
 import type { PhotoInfo, PixelLevel } from '../types/models'
@@ -41,7 +40,7 @@ const healKey = (ops: HealOp[], level: string) => (ops.length ? level + JSON.str
 const text = (e: unknown) => (e as Error)?.message || 'Something went wrong'
 
 export class EditorSession {
-  readonly engine: EngineX
+  readonly engine: Engine
   onState: ((s: SessionState) => void) | null = null
   /** heals whose source was null in the edit and has now been chosen by the server; null = no good source found */
   onHealSources: ((photoId: string, sources: Record<string, { dx: number; dy: number } | null>) => void) | null = null
@@ -61,8 +60,7 @@ export class EditorSession {
   private masksBusy = new Set<string>(); private masksFailed = new Set<string>(); private looksFailed = new Set<string>()
 
   constructor(readonly canvas: HTMLCanvasElement) {
-    this.engine = createEngine(canvas)
-    this.engine.setLookResolver(getLookLut)
+    this.engine = new Engine(canvas)
     canvas.addEventListener('webglcontextrestored', this.onRestored)
   }
 
@@ -74,7 +72,7 @@ export class EditorSession {
     this.info = info; this.full = false; this.req = null
     this.healDone = this.healWant = ''; this.masksBusy.clear(); this.masksFailed.clear()
     this.state = { photoId: info.id, level: null, busy: { pixels: true, full: false, heal: false, mask: false }, error: null }
-    this.emit()
+    this.onState?.(this.state)
     void this.loadPreview(info, this.abort.signal)
   }
   private async loadPreview(info: PhotoInfo, signal: AbortSignal): Promise<void> {
@@ -83,7 +81,6 @@ export class EditorSession {
       const px = await api.pixels(info.id, 'preview', signal)
       if (signal.aborted || this.dead) return
       this.engine.setPhoto(info, px)
-      for (const [k, m] of aiMaskCache) if (k.startsWith(info.id + '/')) this.engine.setAiMask(k.slice(info.id.length + 1), m)
       this.patch({ level: px.level }, { pixels: false })
       this.renderNow()
       if (this.full) void this.loadFull(info, signal)
@@ -122,11 +119,11 @@ export class EditorSession {
     if (this.dead || !this.req || !this.state.level) return
     const { edit, view, opts } = this.req
     this.resources(edit)
-    try { this.engine.render(edit, view, opts) } catch (e) { this.patch({ error: text(e) }, {}); return }
+    try { this.engine.render(edit, view, opts) } catch (e) { this.patch({ error: text(e) }); return }
     this.onFrame?.()
   }
   histogram(): Histogram | null { return this.req && this.state.level ? this.engine.histogram(this.req.edit) : null }
-  pick(x: number, y: number): { linear: [number, number, number]; rgb: [number, number, number] } | null { return this.req && this.state.level ? this.engine.pick(this.req.edit, this.req.view, x, y, this.req.opts) : null }
+  pick(x: number, y: number): Picked | null { return this.req && this.state.level ? this.engine.pick(this.req.edit, this.req.view, x, y, this.req.opts) : null }
 
   /** fetch whatever this edit needs and does not have yet */
   private resources(edit: EditParams): void {
@@ -155,7 +152,7 @@ export class EditorSession {
     }
     // ---- user LUT
     const lut = missingLook(edit.look?.id ?? '')
-    if (lut && !this.looksFailed.has(lut)) { this.looksFailed.add(lut); ensureLook(lut).then(() => { this.looksFailed.delete(lut); this.repaint() }).catch((e) => this.patch({ error: `This photo uses a LUT that can’t be loaded. ${text(e)}` }, {})) }
+    if (lut && !this.looksFailed.has(lut)) { this.looksFailed.add(lut); ensureLook(lut).then(() => { this.looksFailed.delete(lut); this.repaint() }).catch((e) => this.patch({ error: `This photo uses a LUT that can’t be loaded. ${text(e)}` })) }
   }
   private async fetchHeals(info: PhotoInfo, ops: HealOp[], level: PixelLevel, key: string): Promise<void> {
     this.healAbort?.abort()
@@ -182,7 +179,7 @@ export class EditorSession {
   retry(): void {
     if (!this.info || this.dead) return
     this.masksFailed.clear(); this.looksFailed.clear(); this.healWant = ''
-    this.patch({ error: null }, {})
+    this.patch({ error: null })
     if (!this.state.level && !this.state.busy.pixels) void this.loadPreview(this.info, this.abort.signal); else this.repaint()
   }
   private onRestored = (): void => {
@@ -194,12 +191,10 @@ export class EditorSession {
     this.patch({ level }, { full: false })
     if (!level) void this.loadPreview(info, this.abort.signal); else { this.renderNow(); if (this.full) void this.loadFull(info, this.abort.signal) }
   }
-  private patch(p: Partial<SessionState>, busy: Partial<SessionState['busy']>): void {
-    const s = this.state, b = { ...s.busy, ...busy }
-    if (Object.keys(p).every((k) => p[k as keyof SessionState] === s[k as keyof SessionState]) && (Object.keys(b) as (keyof typeof b)[]).every((k) => b[k] === s.busy[k])) return
-    this.state = { ...s, ...p, busy: b }; this.emit()
+  private patch(p: Partial<SessionState>, busy: Partial<SessionState['busy']> = {}): void {
+    const next = { ...this.state, ...p, busy: { ...this.state.busy, ...busy } }
+    if (JSON.stringify(next) !== JSON.stringify(this.state)) { this.state = next; this.onState?.(next) }
   }
-  private emit(): void { this.onState?.(this.state) }
   dispose(): void {
     if (this.dead) return
     this.dead = true; this.abort.abort(); this.stopHeal(); if (this.raf) cancelAnimationFrame(this.raf)

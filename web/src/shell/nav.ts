@@ -13,8 +13,8 @@ export function goDevelop() {
   lib().setView('develop')
 }
 export function goLoupe() {
-  const s = lib()
-  if (!s.activeId) { if (!s.visible.length) return; s.select(s.visible[0]) }
+  const { activeId, visible, select } = lib()
+  if (!activeId) { if (!visible.length) return; select(visible[0]) }
   lib().setView('loupe')
 }
 export function goCompare() {

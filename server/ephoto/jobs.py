@@ -6,12 +6,12 @@ import logging
 import threading
 import time
 import uuid
-from collections import OrderedDict
 from typing import Any, Callable
 
 import orjson
 
 log = logging.getLogger("ephoto")
+
 
 class UserError(Exception):
     """An error whose text is a plain sentence meant for the person using Ephoto."""
@@ -48,19 +48,17 @@ class EventBus:
             self._subs.pop(q, None)
 
     def publish(self, event: dict) -> None:
-        with self._lock:
-            subs = list(self._subs.items())
-        if subs:
-            self._send(subs, orjson.dumps(event))
+        if self._subs:
+            self._send(orjson.dumps(event))
 
     def close(self) -> None:
         """Ends every open stream, so that shutdown never waits on an idle browser window."""
-        with self._lock:
-            self._closed = True
-            subs = list(self._subs.items())
-        self._send(subs, None)
+        self._closed = True
+        self._send(None)
 
-    def _send(self, subs: list, data: bytes | None) -> None:
+    def _send(self, data: bytes | None) -> None:
+        with self._lock:
+            subs = list(self._subs.items())
         for q, loop in subs:
             try:
                 loop.call_soon_threadsafe(self._put, q, data)
@@ -77,40 +75,45 @@ class EventBus:
 
 
 class Job:
-    def __init__(self, manager: "JobManager", kind: str, title: str, total: int):
+    def __init__(self, publish: Callable[[dict], None], kind: str, title: str, total: int):
         self.id = uuid.uuid4().hex[:12]
         self.kind, self.title, self.total = kind, title, total
         self.done = 0
         self.state = "running"
         self.message = ""
         self.extra: dict[str, Any] = {}  # more fields for the window, such as importId
-        self._cancel = threading.Event()
-        self._manager = manager
+        self.cancelled = False
+        self._publish = publish
         self._last_pub = 0.0
-
-    @property
-    def cancelled(self) -> bool:
-        return self._cancel.is_set()
 
     def check(self) -> None:
         if self.cancelled:
             raise JobCancelled()
 
-    def update(self, done: int | None = None, total: int | None = None, message: str | None = None, force: bool = False) -> None:
-        if done is not None:
-            self.done = done
-        if total is not None:
-            self.total = total
-        if message is not None:
-            self.message = message
+    def update(self, force: bool = False, **changes: Any) -> None:
+        """Sets done, total or message. The windows hear of it at most ten times a second, or at once with force."""
+        vars(self).update(changes)
         now = time.monotonic()
         if force or now - self._last_pub >= 0.1:
             self._last_pub = now
-            self._manager._publish(self)
+            self._publish({"type": "job", "job": self.to_dict()})
 
     def to_dict(self) -> dict[str, Any]:
-        return {"id": self.id, "kind": self.kind, "title": self.title, "done": self.done, "total": self.total,
-                "state": self.state, "message": self.message, **self.extra}
+        return {k: getattr(self, k) for k in ("id", "kind", "title", "done", "total", "state", "message")} | self.extra
+
+    def run(self, fn: Callable[["Job"], Any]) -> None:
+        try:
+            fn(self)
+            self.state = "cancelled" if self.cancelled else "done"
+        except JobCancelled:
+            self.state = "cancelled"
+        except UserError as e:
+            self.state, self.message = "error", str(e)
+        except Exception as e:
+            log.exception("job %s failed", self.kind)
+            self.state, self.message = "error", f"Something went wrong: {e}"
+        finally:
+            self.update(force=True)
 
 
 class JobManager:
@@ -118,61 +121,36 @@ class JobManager:
 
     def __init__(self, bus: EventBus):
         self._bus = bus
-        self._jobs: "OrderedDict[str, Job]" = OrderedDict()
-        self._threads: dict[str, threading.Thread] = {}
+        self._jobs: dict[str, tuple[Job, threading.Thread]] = {}
         self._lock = threading.Lock()
 
     def start(self, kind: str, title: str, total: int, fn: Callable[[Job], Any]) -> Job:
-        job = Job(self, kind, title, total)
-        t = threading.Thread(target=self._run, args=(job, fn), name=f"job-{kind}", daemon=True)
+        job = Job(self._bus.publish, kind, title, total)
+        t = threading.Thread(target=job.run, args=(fn,), name=f"job-{kind}", daemon=True)
         with self._lock:
-            self._jobs[job.id] = job
-            self._threads[job.id] = t
-            for old in [j for j in self._jobs.values() if j.state != "running"][: max(0, len(self._jobs) - self.KEEP)]:
-                del self._jobs[old.id]
-        self._publish(job)
+            self._jobs[job.id] = job, t
+            for old in [i for i, (j, _) in self._jobs.items() if j.state != "running"][: max(0, len(self._jobs) - self.KEEP)]:
+                del self._jobs[old]
+        job.update(force=True)
         t.start()
         return job
 
-    def _run(self, job: Job, fn: Callable[[Job], Any]) -> None:
-        try:
-            fn(job)
-            job.state = "cancelled" if job.cancelled else "done"
-        except JobCancelled:
-            job.state = "cancelled"
-        except UserError as e:
-            job.state, job.message = "error", str(e)
-        except Exception as e:
-            log.exception("job %s failed", job.kind)
-            job.state, job.message = "error", f"Something went wrong: {e}"
-        finally:
-            with self._lock:
-                self._threads.pop(job.id, None)
-            job.update(force=True)
-
-    def _publish(self, job: Job) -> None:
-        self._bus.publish({"type": "job", "job": job.to_dict()})
-
-    def get(self, job_id: str) -> Job | None:
-        with self._lock:
-            return self._jobs.get(job_id)
-
     def cancel(self, job_id: str) -> bool:
-        job = self.get(job_id)
-        if job is None:
-            return False
-        job._cancel.set()
-        return True
+        with self._lock:
+            job, _ = self._jobs.get(job_id, (None, None))
+        if job:
+            job.cancelled = True
+        return job is not None
 
     def list(self) -> list[dict]:
         with self._lock:
-            return [j.to_dict() for j in reversed(self._jobs.values())]
+            return [j.to_dict() for j, _ in reversed(self._jobs.values())]
 
     def shutdown(self, timeout: float = 5.0) -> None:
         with self._lock:
-            jobs, threads = list(self._jobs.values()), list(self._threads.values())
-        for j in jobs:
-            j._cancel.set()
+            running = list(self._jobs.values())
+        for job, _ in running:
+            job.cancelled = True
         end = time.monotonic() + timeout
-        for t in threads:
+        for _, t in running:
             t.join(max(0.0, end - time.monotonic()))

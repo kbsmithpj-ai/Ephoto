@@ -14,8 +14,8 @@
  */
 export const EDIT_VERSION = 1 as const
 
-export type HslChannel = 'red' | 'orange' | 'yellow' | 'green' | 'aqua' | 'blue' | 'purple' | 'magenta'
-export const HSL_CHANNELS: HslChannel[] = ['red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta']
+export const HSL_CHANNELS = ['red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta'] as const
+export type HslChannel = (typeof HSL_CHANNELS)[number]
 
 /** [x,y] control points, 0..1, sorted by x, at least 2 points */
 export type CurvePoints = [number, number][]
@@ -32,20 +32,14 @@ export interface CropRect {
 }
 
 /** Adjustments available inside a mask. ADDED to the global value at mask weight. */
-export interface LocalAdjust {
-  exposure: number /* EV -4..4 */
-  contrast: number; highlights: number; shadows: number; whites: number; blacks: number
-  temp: number /* -100..100 relative */; tint: number
-  texture: number; clarity: number; dehaze: number
-  saturation: number; hue: number /* -180..180 deg */
-  sharpness: number; noise: number
+export const LOCAL_ZERO = {
+  exposure: 0 /* EV -4..4 */, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0,
+  temp: 0 /* -100..100 relative */, tint: 0, texture: 0, clarity: 0, dehaze: 0,
+  saturation: 0, hue: 0 /* -180..180 deg */, sharpness: 0, noise: 0,
   /** colour overlay tint */
-  colorHue: number /*0..360*/; colorSat: number /*0..100*/
+  colorHue: 0 /* 0..360 */, colorSat: 0 /* 0..100 */,
 }
-export const LOCAL_ZERO: LocalAdjust = {
-  exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0, temp: 0, tint: 0,
-  texture: 0, clarity: 0, dehaze: 0, saturation: 0, hue: 0, sharpness: 0, noise: 0, colorHue: 0, colorSat: 0,
-}
+export type LocalAdjust = typeof LOCAL_ZERO
 
 export interface BrushStroke {
   /** flat [x0,y0,p0, x1,y1,p1, ...] source space + pressure 0..1 */
@@ -134,7 +128,7 @@ export interface EditParams {
   masks: Mask[]
 }
 
-const chan = (): Record<HslChannel, number> => ({ red: 0, orange: 0, yellow: 0, green: 0, aqua: 0, blue: 0, purple: 0, magenta: 0 })
+const chan = () => Object.fromEntries(HSL_CHANNELS.map((c) => [c, 0])) as Record<HslChannel, number>
 const wheel = (): GradeWheel => ({ hue: 0, sat: 0, lum: 0 })
 export const linearCurve = (): CurvePoints => [[0, 0], [1, 1]]
 

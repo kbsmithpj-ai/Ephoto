@@ -1,8 +1,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Copy, FileQuestion, SlidersHorizontal } from 'lucide-react'
-import { useLibrary } from '../state/library'
-import { useMenu } from '../ui/kit'
+import { useLib, useLibrary } from '../state/library'
+import { cx, drag, useMenu } from '../ui/kit'
 import { usePrefs } from '../shell/prefs'
 import { endDrag, startDrag } from './dnd'
 import { hit, justified, uniform, vertical, type GridLayout, type Row } from './layout'
@@ -54,7 +54,7 @@ const GridCell = memo(function GridCell({ id, x, w, h, onMenu }: { id: string; x
   const p = useLibrary((s) => s.photos.get(id)), sel = useLibrary((s) => s.selection.has(id)), active = useLibrary((s) => s.activeId === id && s.selection.size > 1)
   if (!p) return null
   const a = p.aspect || 1.5, long = a >= 1 ? Math.min(w, h * a) : Math.min(h, w / a)
-  const name = stem(p.fileName), cls = ['cell', sel && 'picked', active && 'act', p.flag === 'reject' && 'rejected', p.missing && 'missing', p.label && 'lab'].filter(Boolean).join(' ')
+  const name = stem(p.fileName), cls = cx('cell', sel && 'picked', active && 'act', p.flag === 'reject' && 'rejected', p.missing && 'missing', p.label && 'lab')
   return (
     <div className={cls} style={{ left: x, width: w, ['--c' as any]: p.label ? `var(--label-${p.label})` : undefined }} role="option" aria-selected={sel}
       aria-label={[p.fileName, p.rating && `${p.rating} stars`, p.flag && (p.flag === 'pick' ? 'picked' : 'rejected'), p.label && `${p.label} label`, p.edited && 'edited', p.missing && 'file missing'].filter(Boolean).join(', ')}
@@ -84,16 +84,15 @@ const GridRow = memo(function GridRow({ row, top, onMenu }: { row: Row; top: num
 
 export function Grid() {
   const scroller = useRef<HTMLDivElement>(null)
-  const visible = useLibrary((s) => s.visible), photos = useLibrary((s) => s.photos), size = useLibrary((s) => s.thumbSize), activeId = useLibrary((s) => s.activeId)
+  const { visible, photos, thumbSize: size, activeId, source, filter, sort } = useLib('visible', 'photos', 'thumbSize', 'activeId', 'source', 'filter', 'sort')
   const style = usePrefs((s) => s.grid)
   const [width, setWidth] = useState(0)
   const [band, setBand] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
   const menu = useMenu()
 
   useLayoutEffect(() => {
-    const el = scroller.current!
-    const ro = new ResizeObserver(() => setWidth(Math.max(200, el.clientWidth - PAD * 2)))
-    setWidth(Math.max(200, el.clientWidth - PAD * 2)); ro.observe(el)
+    const el = scroller.current!, measure = () => setWidth(Math.max(200, el.clientWidth - PAD * 2)), ro = new ResizeObserver(measure)
+    measure(); ro.observe(el)
     return () => ro.disconnect()
   }, [])
 
@@ -101,16 +100,10 @@ export function Grid() {
   const last = useRef<{ key: string; l: GridLayout } | null>(null)
   const layout = useMemo(() => {
     const o = { width: width || 800, size, gap: GAP, footer: FOOTER }
-    let key = `${style}|${o.width}|${size}`
-    const items = visible.map((id) => { const aspect = Math.round((photos.get(id)?.aspect || 1.5) * 100) / 100; return { id, aspect } })
-    if (last.current?.key.startsWith(key + '|')) {
-      const sig = key + '|' + items.map((i) => i.id + i.aspect).join()
-      if (sig === last.current.key) return last.current.l
-      key = sig
-    } else key = key + '|' + items.map((i) => i.id + i.aspect).join()
-    const l = style === 'uniform' ? uniform(items, o) : justified(items, o)
-    last.current = { key, l }
-    return l
+    const items = visible.map((id) => ({ id, aspect: Math.round((photos.get(id)?.aspect || 1.5) * 100) / 100 }))
+    const key = [style, o.width, size, ...items.map((i) => i.id + i.aspect)].join('|')
+    if (last.current?.key !== key) last.current = { key, l: (style === 'uniform' ? uniform : justified)(items, o) }
+    return last.current.l
   }, [visible, photos, size, width, style])
   layoutNow = layout
 
@@ -132,7 +125,6 @@ export function Grid() {
     if (el.scrollTop > 0 && a !== undefined && b !== undefined) el.scrollTop += layout.rows[b].y - before.rows[a].y
   }, [layout, v])
 
-  const source = useLibrary((s) => s.source), filter = useLibrary((s) => s.filter), sort = useLibrary((s) => s.sort)
   const mounted = useRef(false)
   useEffect(() => { if (mounted.current) scroller.current!.scrollTop = 0 }, [source, filter, sort])
   useEffect(() => {
@@ -172,8 +164,7 @@ export function Grid() {
       raf = requestAnimationFrame(tick)
     }
     const move = (ev: PointerEvent) => { cx = ev.clientX; cy = ev.clientY; if (!moved && Math.hypot(cx - e.clientX, cy - e.clientY) > 4) { moved = true; tick() } }
-    const up = () => { cancelAnimationFrame(raf); removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); setBand(null); if (!moved && !add) useLibrary.getState().selectNone() }
-    addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up)
+    drag(window, move, () => { cancelAnimationFrame(raf); setBand(null); if (!moved && !add) useLibrary.getState().selectNone() })
   }
 
   return (

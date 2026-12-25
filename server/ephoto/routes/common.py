@@ -5,21 +5,25 @@ import asyncio
 import functools
 import struct
 from concurrent.futures import Executor
-from typing import Any, Callable, Iterable, TypeVar
+from typing import Annotated, Any, AsyncIterator, Callable, Iterable, TypeVar
 
 import orjson
-from fastapi import Request
-from starlette.responses import Response
+from fastapi import Depends, Request
+from starlette.responses import Response, StreamingResponse
 
 from ..jobs import UserError
+from ..services import Services
 
 T = TypeVar("T")
 CHUNK = 1 << 20
 MAGIC = b"EPH1"
 
 
-def svc(request: Request) -> Any:
+async def _services(request: Request) -> Services:
     return request.app.state.services
+
+
+Svc = Annotated[Services, Depends(_services)]  # what a route asks for to get at the catalog, jobs and caches
 
 
 def encode(x: Any) -> bytes:
@@ -59,33 +63,19 @@ class JSONBytes(Response):
         super().__init__(content if isinstance(content, bytes) else encode(content), status, {"cache-control": "no-store"})
 
 
-def container_head(head: dict) -> bytes:
-    j = encode(head)
-    b = MAGIC + struct.pack("<I", len(j)) + j
-    return b + b"\0" * (-len(b) % 8)
-
-
-class Container(Response):
+def container(head: dict, arrays: Iterable[Any]) -> Response:
     """An EPH1 response. Pixel arrays go to the socket straight from their own memory, a chunk at a time."""
+    import numpy as np
+    j = encode(head)
+    top = MAGIC + struct.pack("<I", len(j)) + j
+    parts = [top + b"\0" * (-len(top) % 8), *(memoryview(np.ascontiguousarray(a)).cast("B") for a in arrays if a.size)]
 
-    def __init__(self, head: dict, arrays: Iterable[Any]):
-        import numpy as np
-        self.status_code = 200
-        self.background = None
-        self._parts = [container_head(head)]
-        for a in arrays:
-            a = np.ascontiguousarray(a)
-            if a.size:
-                self._parts.append(memoryview(a).cast("B"))
-        n = sum(len(p) for p in self._parts)
-        self.raw_headers = [(b"content-type", b"application/octet-stream"), (b"content-length", str(n).encode()), (b"cache-control", b"no-store")]
-
-    async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
-        await send({"type": "http.response.start", "status": 200, "headers": self.raw_headers})
-        for p in self._parts:
+    async def chunks() -> AsyncIterator[Any]:
+        for p in parts:
             for i in range(0, len(p), CHUNK):
-                await send({"type": "http.response.body", "body": p[i: i + CHUNK], "more_body": True})
-        await send({"type": "http.response.body", "body": b""})
+                yield p[i: i + CHUNK]
+    return StreamingResponse(chunks(), media_type="application/octet-stream",
+                             headers={"content-length": str(sum(map(len, parts))), "cache-control": "no-store"})
 
 
 async def read_body(request: Request, limit: int, too_big: str) -> bytearray:
@@ -102,19 +92,18 @@ async def read_body(request: Request, limit: int, too_big: str) -> bytearray:
             buf.extend(bytes(end - len(buf)))
         buf[at:end] = chunk
         at = end
-    if at != len(buf):
-        del buf[at:]
+    del buf[at:]
     return buf
 
 
 def parse_container(buf: bytearray) -> tuple[dict, memoryview]:
     """An EPH1 request body as (head, payload without copying)."""
-    if len(buf) < 8 or bytes(buf[:4]) != MAGIC:
-        raise UserError("That request isn’t in a form Ephoto understands.")
-    n = struct.unpack_from("<I", buf, 4)[0]
     view = memoryview(buf)
     try:
+        magic, n = struct.unpack_from("<4sI", buf)
+        if magic != MAGIC:
+            raise ValueError
         head = orjson.loads(view[8:8 + n])
-    except orjson.JSONDecodeError as e:
+    except (struct.error, ValueError) as e:  # orjson's error is a ValueError
         raise UserError("That request isn’t in a form Ephoto understands.") from e
     return head, view[(8 + n + 7) & ~7:]

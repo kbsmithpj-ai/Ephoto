@@ -18,8 +18,9 @@ export function DropToImport() {
       const files = await filesFromDrop(e.dataTransfer!)
       if (files.length) await uploadFiles(files); else toast.show('No photos in what you dropped')
     }
-    addEventListener('dragenter', enter); addEventListener('dragleave', leave); addEventListener('dragover', move); addEventListener('drop', drop)
-    return () => { removeEventListener('dragenter', enter); removeEventListener('dragleave', leave); removeEventListener('dragover', move); removeEventListener('drop', drop) }
+    const ac = new AbortController(), { signal } = ac
+    addEventListener('dragenter', enter, { signal }); addEventListener('dragleave', leave, { signal }); addEventListener('dragover', move, { signal }); addEventListener('drop', drop, { signal })
+    return () => ac.abort()
   }, [])
   return over ? <div className="dropzone"><div><ImageDown size={34} strokeWidth={1.4} /><b>Drop to add these photos</b><p>They are copied into Ephoto’s Uploads folder. Use Import to edit photos where they already are.</p></div></div> : null
 }

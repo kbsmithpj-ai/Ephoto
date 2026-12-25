@@ -4,9 +4,10 @@ import type { Histogram, RenderOptions, ViewState } from '../engine/types'
 import { EditorSession, type SessionState } from '../services/editorSession'
 import { useDevelop } from '../state/develop'
 import type { EditParams } from '../types/edits'
+import { turnedSize } from '../recipes/steps'
 import { dev, ui } from './actions'
 import { clamp, clampCentre, fillZoom, fitZoom, largest, type Crop, type Pt, type Size, type Valid } from './geometry'
-import { useUi } from './ui'
+import { differ, useUi } from './ui'
 
 export let session: EditorSession | null = null
 /** mirrors SessionState for React */
@@ -16,8 +17,7 @@ export const useSession = create<SessionState & { unsupported: string | null }>(
 /** full photo after turns, before crop */
 export function photoSize(e: EditParams = dev().edit): Size {
   const i = dev().info
-  if (!i) return { w: 3, h: 2 }
-  return e.orient.turns % 2 ? { w: i.height, h: i.width } : { w: i.width, h: i.height }
+  return i ? turnedSize(i, e) : { w: 3, h: 2 }
 }
 export function outSize(e: EditParams = dev().edit): Size {
   const p = photoSize(e)
@@ -29,7 +29,7 @@ export const shown = (): EditParams => {
 }
 
 // ------------------------------------------------------------ view
-export const CROP_PAD = 56
+const CROP_PAD = 56
 /** crop tool: screen px per photo px. The frame stays centred; the photo moves and turns under it. */
 export function cropScale(c: Crop, p: Size): number {
   const s = ui().stage, box = Math.min((s.w - CROP_PAD * 2) / (c.w * p.w), (s.h - CROP_PAD * 2) / (c.h * p.h))
@@ -45,13 +45,13 @@ export function currentView(): ViewState {
   }
   const out = outSize(shown()), width = Math.max(1, Math.round(stage.w * k)), height = Math.max(1, Math.round(stage.h * k))
   const zoom = view.mode === 'fit' ? fitZoom(out, stage) : view.mode === 'fill' ? fillZoom(out, stage) : view.zoom
-  const [cx, cy] = clampCentre(view.mode === 'fit' ? 0.5 : view.cx, view.mode === 'fit' ? 0.5 : view.cy, zoom, out, stage)
+  const [cx, cy] = view.mode === 'fit' ? [0.5, 0.5] : clampCentre(view.cx, view.cy, zoom, out, stage)
   return { width, height, zoom, cx, cy }
 }
-export function renderOptions(): RenderOptions {
+function renderOptions(): RenderOptions {
   const u = ui(), d = dev()
+  if (u.crop) return { clipping: d.clipping, ignoreCrop: true }
   const o: RenderOptions = { clipping: d.clipping }
-  if (u.crop) { o.ignoreCrop = true; return o }
   if (d.before) o.before = true
   else if (d.compareSplit !== null) o.split = d.compareSplit
   if (d.tool === 'heal' && u.spotView) o.spotView = { threshold: u.spotThreshold }
@@ -70,24 +70,25 @@ export function requestRender() {
   session.wantFull(!ui().crop && session.needsFull(v))
 }
 
-export function zoomTo(zoom: number | 'fit' | 'fill', at?: { x: number; y: number }) {
+/** at: css px inside the stage */
+export function zoomTo(zoom: number | 'fit' | 'fill', at?: Pt) {
   const u = ui(), v = currentView()
   if (u.crop) return
   if (zoom === 'fit' || zoom === 'fill') return void u.patch('view', { mode: zoom, cx: 0.5, cy: 0.5 })
   const out = outSize(shown()), fit = fitZoom(out, u.stage)
   const z = clamp(zoom, Math.min(fit, 0.05), 8), k = u.stage.dpr
-  const px = at ? at.x * k - v.width / 2 : 0, py = at ? at.y * k - v.height / 2 : 0
+  const px = at ? at[0] * k - v.width / 2 : 0, py = at ? at[1] * k - v.height / 2 : 0
   const ox = clamp(v.cx + px / (out.w * v.zoom), 0, 1), oy = clamp(v.cy + py / (out.h * v.zoom), 0, 1)
   const [cx, cy] = clampCentre(ox - px / (out.w * z), oy - py / (out.h * z), z, out, u.stage)
   u.set({ view: { mode: 'free', zoom: z, cx, cy }, lastZoom: z >= 0.45 ? z : u.lastZoom })
 }
 /** Smooth wheel / pinch zoom that settles into Fit instead of drifting around it. */
-export function zoomBy(f: number, at: { x: number; y: number }) {
+export function zoomBy(f: number, at: Pt) {
   const v = currentView(), fit = fitZoom(outSize(shown()), ui().stage)
   if (v.zoom * f <= fit * 1.02 && f < 1) return zoomTo('fit')
   zoomTo(v.zoom * f, at)
 }
-export function toggleZoom(at?: { x: number; y: number }) { ui().view.mode === 'free' ? zoomTo('fit') : zoomTo(Math.max(1, ui().lastZoom), at) }
+export function toggleZoom(at?: Pt) { ui().view.mode === 'free' ? zoomTo('fit') : zoomTo(Math.max(1, ui().lastZoom), at) }
 export function panBy(dx: number, dy: number) {
   const v = currentView(), out = outSize(shown()), k = ui().stage.dpr
   if (ui().view.mode === 'fit') return
@@ -96,13 +97,13 @@ export function panBy(dx: number, dy: number) {
 }
 
 // ------------------------------------------------------------ mapping (css px relative to the stage <-> source space)
-export function toSource(x: number, y: number): Pt | null {
+export function toSource([x, y]: Pt): Pt | null {
   const k = ui().stage.dpr
   return session?.engine.canvasToSource(shown(), currentView(), x * k, y * k) ?? null
 }
 /** never null: far-outside points are clamped into the photo */
-export function toSourceClamped(x: number, y: number): Pt | null {
-  const p = toSource(x, y)
+export function toSourceClamped(at: Pt): Pt | null {
+  const p = toSource(at)
   return p && [clamp(p[0], 0, 1), clamp(p[1], 0, 1)]
 }
 export function toScreen(p: Pt): Pt | null {
@@ -116,7 +117,7 @@ export const radiusToScreen = (r: number) => (r * longEdge() * currentView().zoo
 export function deltaToSource(at: Pt, dx: number, dy: number): Pt {
   const s = toScreen(at)
   if (!s) return [0, 0]
-  const a = toSource(s[0], s[1]) ?? at, b = toSource(s[0] + dx, s[1] + dy)
+  const a = toSource(s) ?? at, b = toSource([s[0] + dx, s[1] + dy])
   return b ? [b[0] - a[0], b[1] - a[1]] : [0, 0]
 }
 
@@ -146,7 +147,7 @@ function updateHist() {
   if (h) { lastHist = h; histSubs.forEach((f) => f(h)) }
 }
 let readRaf = 0
-export function readAt(x: number, y: number) {
+export function readAt([x, y]: Pt) {
   cancelAnimationFrame(readRaf)
   readRaf = requestAnimationFrame(() => {
     const k = ui().stage.dpr, p = session?.state.level && !ui().crop ? session.pick(x * k, y * k) : null
@@ -178,18 +179,16 @@ export function attach(canvas: HTMLCanvasElement): () => void {
   s.onState = (st) => useSession.setState({ ...st, busy: { ...st.busy } })
   s.onHealSources = storeSources
   s.onFrame = () => { if (!histTimer) histTimer = window.setTimeout(updateHist, Math.max(0, 70 - (performance.now() - histAt))) }
-  const load = () => { const i = dev().info; if (i) { s.load(i); requestRender() } }
+  const load = () => { const i = dev().info; holdRender = false; if (i) { s.load(i); requestRender() } }
   load()
   const un1 = useDevelop.subscribe((a, b) => {
     // the original stays up after a tap on \ only until something changes, so edits are never made blind
     if (a.before && b.before && a.photoId === b.photoId && (a.edit !== b.edit || a.tool !== b.tool)) { dev().set({ before: false }); return }
     if (a.info !== b.info && a.info) load()
-    else if (a.edit !== b.edit || a.before !== b.before || a.compareSplit !== b.compareSplit || a.clipping !== b.clipping || a.tool !== b.tool || a.activeMaskId !== b.activeMaskId) requestRender()
+    else if (differ(a, b, ['edit', 'before', 'compareSplit', 'clipping', 'tool', 'activeMaskId'])) requestRender()
   })
   const un2 = useUi.subscribe((a, b) => {
-    if (a.stage !== b.stage || a.view !== b.view || a.preview !== b.preview || a.hideHeals !== b.hideHeals || a.spotView !== b.spotView || a.spotThreshold !== b.spotThreshold || a.maskOverlay !== b.maskOverlay
-      || a.maskPeek !== b.maskPeek || a.sharpenView !== b.sharpenView || !a.crop !== !b.crop) requestRender()
+    if (!a.crop !== !b.crop || differ(a, b, ['stage', 'view', 'preview', 'hideHeals', 'spotView', 'spotThreshold', 'maskOverlay', 'maskPeek', 'sharpenView'])) requestRender()
   })
-  if (import.meta.env.DEV) (window as any).__dv = { session: s, ui: useUi, dev: useDevelop }
   return () => { un1(); un2(); clearTimeout(histTimer); histTimer = 0; s.dispose(); if (session === s) session = null; lastHist = null }
 }

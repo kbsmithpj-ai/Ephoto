@@ -10,9 +10,8 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
 from ..catalog import new_id
-from ..fsbrowse import ext_of
 from ..jobs import UserError
-from .common import JSONBytes, run, svc
+from .common import JSONBytes, Svc, run
 
 router = APIRouter()
 MAX_UPLOAD = 2_000_000_000
@@ -28,8 +27,7 @@ class Import(BaseModel):
 
 
 @router.post("/import")
-def start(request: Request, body: Import) -> JSONBytes:
-    s = svc(request)
+def start(s: Svc, body: Import) -> JSONBytes:
     if not body.paths:
         raise UserError("Choose a folder or some photos first.")
     if body.mode == "copy" and not (body.dest or "").strip():
@@ -50,11 +48,9 @@ def safe_name(name: str) -> str:
 
 
 @router.post("/upload")
-async def upload(request: Request, name: str, importId: str = "") -> JSONBytes:
-    s = svc(request)
+async def upload(request: Request, s: Svc, name: str, importId: str = "") -> JSONBytes:
     name = safe_name(name)
-    raws, others = s.backends.exts()
-    if ext_of(name) not in raws | others:
+    if not s.backends.raw.is_supported(name):
         raise UserError(f"{name or 'That file'} isn’t a kind of photo Ephoto can read.", 415)
     if int(request.headers.get("content-length") or 0) > MAX_UPLOAD:
         raise UserError(f"{name} is too large.", 413)

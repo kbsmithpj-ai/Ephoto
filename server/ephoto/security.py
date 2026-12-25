@@ -14,6 +14,7 @@ log = logging.getLogger("ephoto")
 NAMES = ("127.0.0.1", "localhost")
 DEV_PORTS = range(5173, 5180)
 _SAFE = {"GET", "HEAD", "OPTIONS"}
+_FOREIGN = "Another website tried to use Ephoto. The request was refused."
 _HEADERS = [
     (b"x-content-type-options", b"nosniff"),
     (b"referrer-policy", b"no-referrer"),
@@ -45,12 +46,12 @@ class LocalOnly:
             return "Ephoto only answers its own window on this computer."
         origin = h.get(b"origin")
         if origin and any(o.decode("latin-1").lower() not in self.origins for o in origin):
-            return "Another website tried to use Ephoto. The request was refused."
+            return _FOREIGN
         site = h.get(b"sec-fetch-site", [b"none"])[-1]
         if site == b"cross-site" or site == b"same-site" and not self.dev:
             # following a link to the app itself is fine; anything else from another site is not
             if scope["method"] not in _SAFE or scope["path"].startswith("/api") or h.get(b"sec-fetch-mode", [b""])[-1] != b"navigate":
-                return "Another website tried to use Ephoto. The request was refused."
+                return _FOREIGN
         return None
 
     async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:

@@ -5,7 +5,20 @@ import { Check, ChevronRight, X } from 'lucide-react'
 import { useToasts, toast } from './toast'
 import './kit.css'
 
-const cx = (...a: (string | false | null | undefined)[]) => a.filter(Boolean).join(' ')
+export const MAC = /Mac|iPhone|iPad/.test(navigator.platform)
+export const cx = (...a: (string | false | null | undefined)[]) => a.filter(Boolean).join(' ')
+
+/** follow a pressed pointer until it is let go */
+export function drag(on: EventTarget, move: (e: PointerEvent) => void, up: () => void) {
+  const ac = new AbortController(), { signal } = ac, end = () => { ac.abort(); up() }
+  on.addEventListener('pointermove', move as EventListener, { signal })
+  on.addEventListener('pointerup', end, { signal }); on.addEventListener('pointercancel', end, { signal })
+}
+/** an open / closed state that is remembered under `key` */
+export function useOpen(key: string, first = true) {
+  const [open, setOpen] = useState(() => { const v = localStorage.getItem(key); return v === null ? first : v === '1' })
+  return [open, () => { localStorage.setItem(key, open ? '0' : '1'); setOpen(!open) }] as const
+}
 
 export function Button({ variant = 'default', size = 'md', icon, className, children, ...p }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'default' | 'primary' | 'ghost' | 'danger'; size?: 'sm' | 'md'; icon?: ReactNode }) {
   return <button type="button" {...p} className={cx('btn', `btn-${variant}`, `btn-${size}`, className)}>{icon}{children}</button>
@@ -31,8 +44,9 @@ export function Slider({ label, value, min, max, step = 1, defaultValue = 0, onC
   const ref = useRef<HTMLDivElement>(null)
   const [typing, setTyping] = useState<string | null>(null)
   const last = useRef(value); last.current = value
+  const clamp = (v: number) => Math.min(max, Math.max(min, v))
   const dec = step < 1 ? Math.max(0, Math.ceil(-Math.log10(step))) : 0
-  const snap = (v: number) => Number(Math.min(max, Math.max(min, Math.round(v / step) * step)).toFixed(dec))
+  const snap = (v: number) => Number(clamp(Math.round(v / step) * step).toFixed(dec))
   const f = (v: number) => (v - min) / (max - min)
   const fmt = format ?? ((v: number) => (min < 0 && v > 0 ? '+' : '') + v.toFixed(dec))
   const put = (v: number, commit: boolean) => { const s = snap(v); if (s !== last.current) { last.current = s; onChange(s) } if (commit) onCommit?.(s) }
@@ -40,15 +54,11 @@ export function Slider({ label, value, min, max, step = 1, defaultValue = 0, onC
     if (disabled || e.button !== 0) return
     const el = ref.current!, r = el.getBoundingClientRect()
     el.focus({ preventScroll: true }); el.setPointerCapture(e.pointerId)
-    const startX = e.clientX
     // grabbing the thumb keeps its offset; clicking the track jumps
     const thumbX = r.left + f(last.current) * r.width
-    let base = Math.abs(startX - thumbX) < 9 ? last.current : min + ((startX - r.left) / r.width) * (max - min)
-    let x = startX, v = base
+    let x = e.clientX, v = Math.abs(x - thumbX) < 9 ? last.current : min + ((x - r.left) / r.width) * (max - min)
     put(v, false)
-    const move = (ev: PointerEvent) => { const dx = ev.clientX - x; x = ev.clientX; v = Math.min(max, Math.max(min, v + (dx / r.width) * (max - min) * (ev.shiftKey ? 0.2 : 1))); put(v, false) }
-    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up); onCommit?.(last.current) }
-    el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up)
+    drag(el, (ev) => { v = clamp(v + ((ev.clientX - x) / r.width) * (max - min) * (ev.shiftKey ? 0.2 : 1)); x = ev.clientX; put(v, false) }, () => onCommit?.(last.current))
   }
   const key = (e: React.KeyboardEvent) => {
     const d = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0
@@ -57,7 +67,7 @@ export function Slider({ label, value, min, max, step = 1, defaultValue = 0, onC
     else if (e.key === 'Backspace' || e.key === 'Delete') { e.stopPropagation(); put(defaultValue, true) }
   }
   const reset = () => put(defaultValue, true)
-  const a = f(Math.min(max, Math.max(min, defaultValue))), b = f(Math.min(max, Math.max(min, value)))
+  const a = f(clamp(defaultValue)), b = f(clamp(value))
   return (
     <div className={cx('sl', disabled && 'off', value !== defaultValue && 'mod')} title={title}>
       <span className="sl-label" onDoubleClick={reset}>{label}</span>
@@ -82,22 +92,24 @@ export function Toggle({ label, checked, onChange, disabled }: { label: string; 
 export function Checkbox({ label, checked, onChange, disabled }: { label: ReactNode; checked: boolean; onChange(v: boolean): void; disabled?: boolean }) {
   return <label className={cx('cb', disabled && 'off')}><input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} /><i>{checked && <Check size={11} strokeWidth={3.5} />}</i><span>{label}</span></label>
 }
-export function Segmented<T extends string>({ value, options, onChange, label }: { value: T; options: { value: T; label: ReactNode; title?: string }[]; onChange(v: T): void; label: string }) {
-  return <div className="seg" role="radiogroup" aria-label={label}>{options.map((o) => <button type="button" key={o.value} role="radio" aria-checked={o.value === value} title={o.title} className={o.value === value ? 'on' : ''} onClick={() => onChange(o.value)}>{o.label}</button>)}</div>
+type Option<T, L> = { value: T; label: L; title?: string }
+/** a list, or simply { value: label } */
+type Options<T extends string, L> = Option<T, L>[] | Record<T, L>
+const list = <T extends string, L>(o: Options<T, L>) => (Array.isArray(o) ? o : Object.entries<L>(o).map(([value, label]) => ({ value, label }))) as Option<T, L>[]
+export function Segmented<T extends string>({ value, options, onChange, label }: { value: T; options: Options<T, ReactNode>; onChange(v: T): void; label: string }) {
+  return <div className="seg" role="radiogroup" aria-label={label}>{list(options).map((o) => <button type="button" key={o.value} role="radio" aria-checked={o.value === value} title={o.title} className={o.value === value ? 'on' : ''} onClick={() => onChange(o.value)}>{o.label}</button>)}</div>
 }
-export function Select<T extends string>({ value, options, onChange, label, disabled }: { value: T; options: { value: T; label: string }[]; onChange(v: T): void; label: string; disabled?: boolean }) {
-  return <select className="sel" aria-label={label} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value as T)}>{options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
+export function Select<T extends string>({ value, options, onChange, label }: { value: T; options: Options<T, string>; onChange(v: T): void; label: string }) {
+  return <select className="sel" aria-label={label} value={value} onChange={(e) => onChange(e.target.value as T)}>{list(options).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
 }
-export function TextField({ label, hideLabel, value, onChange, onCommit, placeholder, autoFocus, multiline }: { label: string; hideLabel?: boolean; value: string; onChange(v: string): void; onCommit?(): void; placeholder?: string; autoFocus?: boolean; multiline?: boolean }) {
-  const p = { value, placeholder, autoFocus, 'aria-label': label, onChange: (e: any) => onChange(e.target.value), onBlur: onCommit, onKeyDown: (e: React.KeyboardEvent) => { e.stopPropagation(); if (e.key === 'Enter' && !multiline) (e.target as HTMLElement).blur() } }
-  return <label className="tf">{!hideLabel && <span>{label}</span>}{multiline ? <textarea rows={3} {...p} /> : <input type="text" {...p} />}</label>
+export function TextField({ label, hideLabel, value, onChange, onCommit, placeholder, autoFocus }: { label: string; hideLabel?: boolean; value: string; onChange(v: string): void; onCommit?(): void; placeholder?: string; autoFocus?: boolean }) {
+  return <label className="tf">{!hideLabel && <span>{label}</span>}<input type="text" value={value} placeholder={placeholder} autoFocus={autoFocus} aria-label={label} onChange={(e) => onChange(e.target.value)} onBlur={onCommit}
+    onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') e.currentTarget.blur() }} /></label>
 }
 
 /** Collapsible panel section. Open state persists by id. `modified` shows a dot; onReset appears on hover. */
 export function Section({ id, title, children, defaultOpen = true, modified, onReset, actions }: { id: string; title: string; children: ReactNode; defaultOpen?: boolean; modified?: boolean; onReset?(): void; actions?: ReactNode }) {
-  const k = 'ephoto.sec.' + id
-  const [open, setOpen] = useState(() => { const v = localStorage.getItem(k); return v === null ? defaultOpen : v === '1' })
-  const toggle = () => { localStorage.setItem(k, open ? '0' : '1'); setOpen(!open) }
+  const [open, toggle] = useOpen('ephoto.sec.' + id, defaultOpen)
   return (
     <section className={cx('sec', open && 'open')}>
       <header><button type="button" className="sec-h" aria-expanded={open} onClick={toggle}><ChevronRight size={13} />{title}{modified && <em aria-label="modified" />}</button>
@@ -127,8 +139,9 @@ export function Menu({ items, x, y, onClose, onBack }: { items: MenuItem[]; x: n
   useLayoutEffect(() => { const r = ref.current!.getBoundingClientRect(); setPos({ left: Math.max(4, Math.min(x, innerWidth - r.width - 6)), top: Math.max(4, Math.min(y, innerHeight - r.height - 6)) }); (ref.current!.querySelector('button:not(:disabled)') as HTMLElement)?.focus() }, [x, y])
   useEffect(() => {
     const out = (e: Event) => { if (!(e.target as Element).closest?.('.menu')) onClose() }
-    addEventListener('pointerdown', out, true); addEventListener('blur', onClose)
-    return () => { removeEventListener('pointerdown', out, true); removeEventListener('blur', onClose) }
+    const ac = new AbortController(), { signal } = ac
+    addEventListener('pointerdown', out, { capture: true, signal }); addEventListener('blur', onClose, { signal })
+    return () => ac.abort()
   }, [onClose])
   const openSub = (i: number) => { const r = ref.current!.children[i].getBoundingClientRect(); setSub({ i, x: r.right - 2, y: r.top - 5 }) }
   const key = (e: React.KeyboardEvent) => {
@@ -142,11 +155,12 @@ export function Menu({ items, x, y, onClose, onBack }: { items: MenuItem[]; x: n
     e.preventDefault()
   }
   return createPortal(<>
-    <div ref={ref} className="menu" role="menu" style={pos} onKeyDown={key}>
+    {/* React sends a press here on to whatever opened the menu, and the grid would take it for a click on empty space */}
+    <div ref={ref} className="menu" role="menu" style={pos} onKeyDown={key} onPointerDown={(e) => e.stopPropagation()}>
       {items.map((it, i) => it === 'sep' ? <hr key={i} /> :
         <button type="button" key={i} role="menuitem" disabled={it.disabled} className={it.danger ? 'danger' : ''}
-          onPointerEnter={(e) => { const r = e.currentTarget.getBoundingClientRect(); setSub(it.children ? { i, x: r.right - 2, y: r.top - 5 } : null) }}
-          onClick={(e) => { if (it.children) { const r = e.currentTarget.getBoundingClientRect(); setSub({ i, x: r.right - 2, y: r.top - 5 }) } else { onClose(); it.onSelect?.() } }}>
+          onPointerEnter={() => (it.children ? openSub(i) : setSub(null))}
+          onClick={() => { if (it.children) openSub(i); else { onClose(); it.onSelect?.() } }}>
           <span className="menu-c">{it.checked && <Check size={13} />}</span><span>{it.label}</span><kbd>{it.children ? '›' : it.keys}</kbd></button>)}
     </div>
     {sub && <Menu items={(items[sub.i] as any).children} x={sub.x} y={sub.y} onClose={onClose} onBack={() => { setSub(null); (ref.current!.children[sub.i] as HTMLElement).focus() }} />}
@@ -157,14 +171,13 @@ export function useMenu() {
   const close = useCallback(() => setM(null), [])
   return {
     /** from a contextmenu/click event; buttons open below themselves */
-    open: (e: React.MouseEvent, items: MenuItem[]) => { e.preventDefault(); if (e.type === 'contextmenu') setM({ items, x: e.clientX, y: e.clientY }); else { const r = e.currentTarget.getBoundingClientRect(); setM({ items, x: r.left, y: r.bottom + 4 }) } },
+    open: (e: React.MouseEvent, items: MenuItem[]) => { e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(); setM(e.type === 'contextmenu' ? { items, x: e.clientX, y: e.clientY } : { items, x: r.left, y: r.bottom + 4 }) },
     node: m && <Menu {...m} onClose={close} />,
   }
 }
 export function Progress({ value, label }: { value: number | null; label?: string }) {
   return <div className={cx('prog', value === null && 'ind')} role="progressbar" aria-label={label} aria-valuenow={value === null ? undefined : Math.round(value * 100)}><i style={value === null ? undefined : { transform: `scaleX(${value})` }} /></div>
 }
-export function Kbd({ children }: { children: ReactNode }) { return <kbd className="kbd">{children}</kbd> }
 export function Toasts() {
   const items = useToasts((s) => s.items)
   return <div className="toasts" role="status" aria-live="polite">{items.map((t) => <div key={t.id} className={`toast ${t.kind}`}><div><b>{t.title}</b>{t.detail && <p>{t.detail}</p>}</div>

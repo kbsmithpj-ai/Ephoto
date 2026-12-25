@@ -81,6 +81,13 @@ def test_damaged_files_do_not_raise(tmp_path):
         fuji.friendly_exif(m, 1, 1)
 
 
+def test_damaged_tags_and_missing_numbers():
+    m = _meta({0x1401: [1, 2], 0x1003: [3, 4], 0x1002: [5, 6]})
+    m.exif = {0x8822: [1, 2], 0x9207: [1, 2], 0xA403: [1, 2], 0xA405: 0}
+    assert fuji.photo_fields(m)["filmSimulation"] is None
+    assert "35 mm equivalent" not in fuji.friendly_exif(m, 1, 1), "0 = not known, as with adapted lenses"
+
+
 def test_xt3_meta():
     p = sample("X-T3_compressed.RAF")
     raw.read_meta(p)

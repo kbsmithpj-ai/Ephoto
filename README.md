@@ -4,14 +4,26 @@ A private photo editor for RAW files, built around the Fujifilm X-T3. It runs on
 
 ## Install and start
 
-1. On this page choose **Code → Download ZIP**, unpack it, and put the folder somewhere permanent (or `git clone` it).
-2. Open the start file for your computer:
-   - **Mac** (macOS 13 or newer): `start.command`. The first time, macOS may refuse to open it because it came from the internet. Go to **System Settings → Privacy & Security**, scroll down and choose **Open Anyway**, then open it again.
-   - **Windows** (10 or 11, 64-bit): `start.bat`. If SmartScreen appears, choose **More info → Run anyway**.
-   - **Linux**: `./start.sh`
-3. The first start downloads what Ephoto needs (about 150 MB) into its own folder. After that it starts in a second or two. You don't need to install Python yourself.
+### Mac (macOS 13 or newer)
 
-Ephoto opens in its own window. It uses Chrome or Edge when you have one of them, otherwise your default browser. Safari and Firefox work too. Keep the small text window open while you work, and close it to quit.
+Open **Terminal**, paste this line and press Return:
+
+```bash
+curl -fsSL https://github.com/kbsmithpj-ai/Ephoto/releases/latest/download/install.sh | bash
+```
+
+It puts **Ephoto** in your Applications folder and opens it. The first start downloads what Ephoto needs (about 150 MB), once. After that open it like any other app. To update, paste the same line again. Your library stays as it is.
+
+Ephoto isn't signed with a paid Apple developer account. Downloaded with the line above, it opens straight away. If you download `Ephoto-mac.zip` in a browser instead, macOS refuses the first time: go to **System Settings → Privacy & Security**, scroll down and choose **Open Anyway**.
+
+### Windows (10 or 11, 64-bit) and Linux
+
+1. On this page choose **Code → Download ZIP**, unpack it, and put the folder somewhere permanent (or `git clone` it).
+2. Open `start.bat` on Windows (if SmartScreen appears, choose **More info → Run anyway**), or run `./start.sh` on Linux.
+
+The first start downloads what Ephoto needs into its own folder. Ephoto then opens in its own window, using Chrome or Edge when you have one of them, otherwise your default browser. Keep the small text window open while you work, and close it to quit. `start.command` does the same on a Mac.
+
+You don't need to install Python yourself on any of them.
 
 ## Everyday use
 
@@ -35,7 +47,7 @@ The film looks are Ephoto's own interpretations of the Fujifilm simulations. The
 
 ## Where things are kept
 
-Your library, edits and daily backups of them live in an `Ephoto` folder in your home folder. Photos stay where you put them. Deleting the program folder does not delete your library.
+Your library, edits and daily backups of them live in an `Ephoto` folder in your home folder. Photos stay where you put them. Deleting the app or the program folder does not delete your library. On a Mac the downloaded parts are in `~/Library/Application Support/Ephoto`.
 
 Optional AI add-ons (cleaner subject masks, click-to-select objects, better large-object removal) can be downloaded in Settings. They run on your computer too.
 

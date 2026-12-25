@@ -6,6 +6,7 @@ import { useLibrary } from '../state/library'
 import type { EditParams, SectionKey } from '../types/edits'
 import { defaultEdit, normalizeEdit, SECTIONS, uid } from '../types/edits'
 import type { AnalyzeResult, ExportSettings, Photo, Preset, Recipe, RecipeStep } from '../types/models'
+import { clamp } from '../engine/math'
 import { addSpots, applyAutoTone, applySettings, copyTo, cropTo, freshBase, matchDeltas, straighten, turnedSize, type PhotoSize } from './steps'
 export { BUILTIN_RECIPES } from './builtin'
 
@@ -15,7 +16,8 @@ export interface RecipeRun { promise: Promise<RecipeProgress>; cancel(): void; /
 type Edits = Record<string, EditParams | null>
 type Meta = Pick<Photo, 'rating' | 'label' | 'keywords' | 'copyright'>
 const metaOf = (p: Photo): Meta => ({ rating: p.rating, label: p.label, keywords: [...p.keywords], copyright: p.copyright })
-type Step<T extends RecipeStep['type']> = Extract<RecipeStep, { type: T }>
+/** fields a recipe replaces; keywords are added instead */
+const META = ['rating', 'label', 'copyright'] as const
 const CONCURRENCY = 3, BATCH = 100, SAVE_DELAY = 300
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
@@ -74,7 +76,7 @@ export async function restoreEdits(wrote: Edits, before: Edits, label: string): 
 
 async function resolvePresets(steps: RecipeStep[]): Promise<Map<string, Preset>> {
   const map = new Map(BUILTIN_PRESETS.map((p) => [p.id, p]))
-  const need = steps.filter((s): s is Step<'preset'> => s.type === 'preset').map((s) => s.presetId).filter((id) => !map.has(id))
+  const need = steps.flatMap((s) => (s.type === 'preset' && !map.has(s.presetId) ? [s.presetId] : []))
   if (need.length) {
     for (const p of await api.presets()) map.set(p.id, p)
     if (need.some((id) => !map.has(id))) throw new Error('This recipe uses a preset that has been deleted. Edit the recipe and choose another one.')
@@ -110,9 +112,7 @@ export function runRecipe(r: Recipe, idsIn: string[], on: (p: RecipeProgress) =>
 
     // ---- metadata, written with each finished photo and before its export
     for (const m of r.steps) if (m.type === 'meta') {
-      if (m.rating !== undefined) metaSet.rating = m.rating
-      if (m.label !== undefined) metaSet.label = m.label
-      if (m.copyright !== undefined) metaSet.copyright = m.copyright
+      for (const k of META) if (m[k] !== undefined) Object.assign(metaSet, { [k]: m[k] })
       if (m.addKeywords?.length) metaSet.addKeywords = [...new Set([...(metaSet.addKeywords ?? []), ...m.addKeywords])]
     }
     const hasMeta = Object.keys(metaSet).length > 0
@@ -200,7 +200,7 @@ export function runRecipe(r: Recipe, idsIn: string[], on: (p: RecipeProgress) =>
         })
         if (signal.aborted) break
         const list = live(), d = matchDeltas(list.map((id) => ev.get(id) ?? NaN))
-        list.forEach((id, k) => { if (d[k]) { const e = edits.get(id)!; edits.set(id, { ...e, basic: { ...e.basic, exposure: Math.round(Math.min(5, Math.max(-5, e.basic.exposure + d[k])) * 100) / 100 } }) } })
+        list.forEach((id, k) => { if (d[k]) { const e = edits.get(id)!; edits.set(id, { ...e, basic: { ...e.basic, exposure: Math.round(clamp(e.basic.exposure + d[k], -5, 5) * 100) / 100 } }) } })
       }
       const last = i === phases.length - 1
       await pool(live(), CONCURRENCY, signal, async (id) => {
@@ -234,9 +234,7 @@ export function runRecipe(r: Recipe, idsIn: string[], on: (p: RecipeProgress) =>
     for (const [id, m] of metaWrote) {
       const now = photoOf(id), set: Partial<Meta> = {}
       if (!now) continue
-      if (metaSet.rating !== undefined && now.rating === m.after.rating) set.rating = m.before.rating
-      if (metaSet.label !== undefined && now.label === m.after.label) set.label = m.before.label
-      if (metaSet.copyright !== undefined && now.copyright === m.after.copyright) set.copyright = m.before.copyright
+      for (const k of META) if (metaSet[k] !== undefined && now[k] === m.after[k]) Object.assign(set, { [k]: m.before[k] })
       if (metaSet.addKeywords) set.keywords = now.keywords.filter((k) => m.before.keywords.includes(k) || !metaSet.addKeywords!.includes(k))
       const k = JSON.stringify(set), g = groups.get(k)
       g ? g.ids.push(id) : groups.set(k, { set, ids: [id] })

@@ -8,13 +8,12 @@ import sys
 from typing import Any, AsyncIterator
 
 import orjson
-from fastapi import APIRouter, Body, Request
-from pydantic import BaseModel
+from fastapi import APIRouter, Body
 from starlette.responses import StreamingResponse
 
 from .. import __version__, fsbrowse
 from ..jobs import UserError
-from .common import JSONBytes, svc
+from .common import JSONBytes, Svc
 
 router = APIRouter()
 HEARTBEAT = 15.0
@@ -23,14 +22,13 @@ PLATFORM = {"darwin": "macos", "win32": "windows"}.get(sys.platform, "linux")
 
 
 @router.get("/ping")
-def ping(request: Request) -> JSONBytes:
+def ping(s: Svc) -> JSONBytes:
     """Lets a second start of Ephoto recognise one that is already running."""
-    return JSONBytes({"app": "ephoto", "version": __version__, "dataDir": str(svc(request).home)})
+    return JSONBytes({"app": "ephoto", "version": __version__, "dataDir": str(s.home)})
 
 
 @router.get("/config")
-def config(request: Request) -> JSONBytes:
-    s = svc(request)
+def config(s: Svc) -> JSONBytes:
     stats = s.backends.raw.cache_stats()
     try:
         ai = s.backends.retouch.capabilities()
@@ -39,16 +37,15 @@ def config(request: Request) -> JSONBytes:
         ai = {}
     return JSONBytes({
         "version": __version__, "platform": PLATFORM, "dataDir": str(s.home),
-        "cacheBytes": int(stats.get("cacheBytes", 0)) + s.thumbs.cache_bytes(),
-        "cacheLimitBytes": int(stats.get("cacheLimitBytes", 0)),
+        "cacheBytes": stats["cacheBytes"] + s.thumbs.cache_bytes(),
+        "cacheLimitBytes": stats["cacheLimitBytes"],
         "ai": {k: bool(ai.get(k)) for k in ("subject", "face", "inpaint")},
         "settings": s.catalog.settings(),
     })
 
 
 @router.patch("/settings")
-def save_settings(request: Request, body: dict[str, Any] = Body()) -> dict:
-    s = svc(request)
+def save_settings(s: Svc, body: dict[str, Any] = Body()) -> dict:
     s.catalog.save_settings(body)
     if "cacheLimitGb" in body:
         s.apply_cache_limit()
@@ -56,48 +53,41 @@ def save_settings(request: Request, body: dict[str, Any] = Body()) -> dict:
 
 
 @router.post("/cache/clear")
-def clear_cache(request: Request) -> dict:
-    s = svc(request)
+def clear_cache(s: Svc) -> dict:
     s.backends.raw.clear_cache()
     s.thumbs.clear()
-    if hasattr(s.backends.retouch, "clear"):
-        s.backends.retouch.clear()
+    s.backends.retouch.clear()
     return OK
 
 
 @router.get("/fs")
-def fs(request: Request, path: str = "") -> JSONBytes:
-    return JSONBytes(fsbrowse.listing(path, svc(request).backends))
-
-
-class PathBody(BaseModel):
-    path: str
+def fs(s: Svc, path: str = "") -> JSONBytes:
+    return JSONBytes(fsbrowse.listing(path, s.backends))
 
 
 @router.post("/reveal")
-def reveal(body: PathBody) -> dict:
-    if not os.path.isabs(body.path):
+def reveal(path: str = Body(embed=True)) -> dict:
+    if not os.path.isabs(path):
         raise UserError("That isn’t a full path.")
-    fsbrowse.reveal(body.path)
+    fsbrowse.reveal(path)
     return OK
 
 
 # ---- jobs and events
 @router.get("/jobs")
-def jobs(request: Request) -> JSONBytes:
-    return JSONBytes(svc(request).jobs.list())
+def jobs(s: Svc) -> JSONBytes:
+    return JSONBytes(s.jobs.list())
 
 
 @router.post("/jobs/{job_id}/cancel")
-def cancel(request: Request, job_id: str) -> dict:
-    if not svc(request).jobs.cancel(job_id):
+def cancel(s: Svc, job_id: str) -> dict:
+    if not s.jobs.cancel(job_id):
         raise UserError("That task has already gone.", 404)
     return OK
 
 
 @router.get("/events")
-async def events(request: Request) -> StreamingResponse:
-    s = svc(request)
+async def events(s: Svc) -> StreamingResponse:
     q = s.bus.subscribe()
 
     async def stream() -> AsyncIterator[bytes]:
@@ -127,13 +117,18 @@ def models() -> JSONBytes:
     return JSONBytes(modelstore.model_status())
 
 
-@router.post("/models/{name}/download")
-def download_model(request: Request, name: str) -> JSONBytes:
+def _addon(name: str) -> dict:
     from ..retouch import modelstore
-    m = next((x for x in modelstore.model_status() if x["name"] == name), None)
-    if m is None:
-        raise UserError("Ephoto doesn’t know that add-on.", 404)
-    s = svc(request)
+    for m in modelstore.model_status():
+        if m["name"] == name:
+            return m
+    raise UserError("Ephoto doesn’t know that add-on.", 404)
+
+
+@router.post("/models/{name}/download")
+def download_model(s: Svc, name: str) -> JSONBytes:
+    from ..retouch import modelstore
+    m = _addon(name)
 
     def work(job: Any) -> None:
         def progress(done: int, total: int) -> bool:
@@ -152,7 +147,6 @@ def download_model(request: Request, name: str) -> JSONBytes:
 @router.delete("/models/{name}")
 def remove_model(name: str) -> dict:
     from ..retouch import modelstore
-    if not any(x["name"] == name for x in modelstore.model_status()):
-        raise UserError("Ephoto doesn’t know that add-on.", 404)
+    _addon(name)
     modelstore.remove_model(name)
     return OK

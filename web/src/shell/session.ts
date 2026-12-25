@@ -52,16 +52,17 @@ export const whenJobEnds = (id: string) => new Promise<Job>((res) => {
 })
 export function cancelJob(j: UiJob) {
   if (j.cancel) j.cancel()
-  else api.cancelJob(j.id).catch((e) => toast.error('Couldn’t cancel', (e as Error).message))
+  else api.cancelJob(j.id).catch((e) => toast.error('Couldn’t cancel', e))
 }
 export const clearFinishedJobs = () => useSession.setState((s) => ({ jobs: s.jobs.filter((j) => j.state === 'running') }))
 
 // ---------------------------------------------------------------- settings
+export const showFolder = (path: string) => void api.revealPath(path).catch((e) => toast.error('Couldn’t open the folder', e))
 export async function saveSettings(patch: Partial<Settings>) {
   const before = useSession.getState().settings
   useSession.setState({ settings: { ...before, ...patch } })
   try { await api.saveSettings(patch as Record<string, unknown>) } catch (e) {
-    useSession.setState({ settings: before }); toast.error('Couldn’t save that setting', (e as Error).message)
+    useSession.setState({ settings: before }); toast.error('Couldn’t save that setting', e)
   }
 }
 export async function refreshConfig() {
@@ -80,37 +81,43 @@ export function pushUndo(label: string, run: UndoItem['run']) {
   return () => { const i = undoStack.indexOf(item); if (i >= 0) { undoStack.splice(i, 1); void exec(item) } }
 }
 async function exec(item: UndoItem) {
-  try { const kept = await item.run(); toast.show(`Undid ${item.label}`, kept ? `${kept} ${kept === 1 ? 'photo was' : 'photos were'} edited since and kept as ${kept === 1 ? 'it is' : 'they are'}.` : undefined) } catch (e) { toast.error(`Couldn’t undo ${item.label}`, (e as Error).message) }
+  try { const kept = await item.run(); toast.show(`Undid ${item.label}`, kept ? `${kept} ${kept === 1 ? 'photo was' : 'photos were'} edited since and kept as ${kept === 1 ? 'it is' : 'they are'}.` : undefined) } catch (e) { toast.error(`Couldn’t undo ${item.label}`, e) }
 }
 export function undoLast() { const i = undoStack.pop(); if (i) void exec(i); else toast.show('Nothing to undo') }
 
 // ---------------------------------------------------------------- connection
 let closeEvents: (() => void) | null = null
-let pending: Photo[] = []
+/** what the event said, and what the library held at that moment */
+let pending: [Photo, Photo | undefined][] = []
 let gone: string[] = []
 let flushTimer: ReturnType<typeof setTimeout> | undefined
 /** an import streams hundreds of photo events; fold them into a few store updates */
 const flush = () => {
   flushTimer = undefined
-  const p = pending, g = gone; pending = []; gone = []
-  if (p.length) useLibrary.getState().upsert(p)
-  if (g.length) useLibrary.getState().drop(g)
+  const p = pending, g = gone, { photos, upsert, drop } = useLibrary.getState(); pending = []; gone = []
+  // a photo rated, edited or removed since is newer than its event
+  upsert(p.filter(([e, was]) => photos.get(e.id) === was).map(([e]) => e))
+  if (g.length) drop(g)
 }
 function onEvent(e: ServerEvent) {
   if (e.type === 'job') putJob(e.job)
   else {
-    if (e.type === 'photos') pending.push(...e.photos); else if (e.type === 'removed') gone.push(...e.ids)
+    if (e.type === 'photos') for (const p of e.photos) pending.push([p, useLibrary.getState().photos.get(p.id)]); else gone.push(...e.ids)
     flushTimer ??= setTimeout(flush, 150)
   }
 }
 
-let started = false, misses = 0
+let misses = 0
 async function connect() {
   await Promise.all([useLibrary.getState().load(), refreshConfig().catch((e) => console.warn('settings not loaded', e))])
   closeEvents?.(); closeEvents = api.events(onEvent)
   misses = 0
   useSession.setState({ connection: 'online', loadError: null })
-  api.jobs().then((js) => js.filter((j) => j.state === 'running').forEach(putJob)).catch(() => {})
+  api.jobs().then((js) => {
+    js.filter((j) => j.state === 'running').forEach(putJob)
+    // a server that was started again knows nothing of the jobs it had (jobs with their own cancel run in this window)
+    for (const { id, state, cancel } of useSession.getState().jobs) if (state === 'running' && !cancel && !js.some((j) => j.id === id)) putJob({ id, state: 'cancelled', message: 'Ephoto stopped before this was finished.' })
+  }).catch(() => {})
 }
 let trying = false
 export async function tryConnect() {
@@ -120,9 +127,15 @@ export async function tryConnect() {
 }
 /** EventSource gives up silently when a proxy or a restarted server answers badly, so ask the server directly. */
 export function startSession() {
-  if (started) return
-  started = true
   void tryConnect()
+  // decode the photo someone stops at, so that Develop opens it at once
+  let ahead: ReturnType<typeof setTimeout> | undefined
+  useLibrary.subscribe((s, old) => {
+    if (s.activeId === old.activeId || s.view === 'develop') return
+    clearTimeout(ahead)
+    const id = s.activeId
+    if (id) ahead = setTimeout(() => void api.prefetch([id]).catch(() => {}), 250)
+  })
   setInterval(async () => {
     const { connection } = useSession.getState()
     if (connection === 'offline') return void tryConnect()

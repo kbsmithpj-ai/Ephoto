@@ -119,6 +119,28 @@ def test_preview_matches_full_and_works_without_it():
     assert np.abs(cv2.GaussianBlur(enc(q) - enc(p), (0, 0), 2)).max() < 0.08
 
 
+def test_fill_made_on_the_preview_carries_over_to_full():
+    a = scene()
+    full = getter(a)
+    waiting = getter(a, ready=lambda level: level != "full")
+    for i in range(24):     # rounding to the finer grid used to push some offsets off the picture
+        x, y, r = 60 + 57 * i, 80 + (i * 331) % 840, 5 + i % 14
+        o = op("a", "fill", x, y, r)
+        retouch.heal(f"p{i}", waiting, [o], "preview")
+        out = paint(full("full"), retouch.heal(f"p{i}", full, [o], "full")[0])
+        assert off(out, a, x, y, r) < 0.08
+
+
+def test_heals_off_the_photo_leave_the_others_alone():
+    d = spot(scene(), 700, 500, 12, (-1, -1, -1))
+    good = op("a", x=700, y=500, r=18)
+    want = paint(d, retouch.heal("k", getter(d), [good], "full")[0])
+    away = [op(f"{m}{x}", m, x=x, y=y, r=6, source=src) for m, src in (("heal", None), ("fill", None), ("clone", {"dx": 0.1, "dy": 0.0}))
+            for x, y in ((-40, 300), (-7, -7), (700, H + 40))]
+    out, sources = retouch.heal("k", getter(d), [good, *away], "full")
+    assert np.array_equal(paint(d, out), want) and sources["a"]
+
+
 def test_seed_source_opacity_and_disabled():
     d = spot(scene(), 700, 500, 12, (-1, -1, -1))
     gl = getter(d)
@@ -237,6 +259,18 @@ def test_masks():
     assert m.max() == 0 and c == 0
     with pytest.raises(ValueError):
         retouch.ai_mask("o", gl, {}, "nothing")
+
+
+def test_the_same_photo_always_gets_the_same_mask():
+    rng = np.random.default_rng(5)
+    blotches = np.dstack([cv2.GaussianBlur(rng.normal(size=(H, W)).astype(np.float32), (0, 0), g) for g in (30, 12, 12)])
+    a = scene(5, 0.05) * np.exp2(blotches / blotches.std((0, 1)))
+    got = []
+    for seed in (1, 2, 3):      # whatever OpenCV was used for before
+        retouch.clear()
+        cv2.setRNGSeed(seed)
+        got.append(retouch.ai_mask("m", lambda level: a.astype(np.float16), {}, "object", (0.3, 0.35))[0])
+    assert np.array_equal(got[0], got[1]) and np.array_equal(got[0], got[2])
 
 
 def tilted(deg):

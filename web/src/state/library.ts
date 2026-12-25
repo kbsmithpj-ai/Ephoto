@@ -1,10 +1,11 @@
 import { create } from 'zustand'
+import { useShallow } from 'zustand/shallow'
 import { api } from '../api/client'
-import type { Collection, FilterState, Flag, Photo } from '../types/models'
+import type { Collection, FilterState, Photo } from '../types/models'
 import { EMPTY_FILTER } from '../types/models'
 import { toast } from '../ui/toast'
 
-export type LibrarySource = { kind: 'all' } | { kind: 'lastImport' } | { kind: 'picks' } | { kind: 'rejects' } | { kind: 'edited' } | { kind: 'folder'; path: string } | { kind: 'collection'; id: string }
+export type LibrarySource = { kind: 'all' | 'lastImport' | 'picks' | 'rejects' | 'edited' } | { kind: 'folder'; path: string } | { kind: 'collection'; id: string }
 export type SortKey = 'takenAt' | 'importedAt' | 'fileName' | 'rating' | 'iso'
 export type AppView = 'grid' | 'loupe' | 'compare' | 'develop'
 
@@ -40,7 +41,6 @@ interface LibraryState {
   step(delta: number, extend?: boolean): string | null
   /** optimistic metadata change on ids (default: selection) */
   setMeta(set: Parameters<typeof api.patchPhotos>[1], ids?: string[]): Promise<void>
-  toggleFlag(f: Exclude<Flag, null>, ids?: string[]): Promise<void>
   /** selection, or [activeId] when nothing is selected */
   targets(): string[]
 }
@@ -65,31 +65,34 @@ export function matches(p: Photo, f: FilterState): boolean {
   return true
 }
 
-type Core = Pick<LibraryState, 'photos' | 'collections' | 'source' | 'filter' | 'sort'>
-export function computeVisible(s: Core): string[] {
-  let list = [...s.photos.values()]
-  const src = s.source
-  if (src.kind === 'folder') list = list.filter((p) => p.folder === src.path || p.folder.startsWith(src.path.replace(/[\\/]$/, '') + (src.path.includes('\\') ? '\\' : '/')))
-  else if (src.kind === 'picks') list = list.filter((p) => p.flag === 'pick')
-  else if (src.kind === 'rejects') list = list.filter((p) => p.flag === 'reject')
-  else if (src.kind === 'edited') list = list.filter((p) => p.edited)
-  else if (src.kind === 'lastImport') {
-    let last: Photo | null = null
-    for (const p of list) if (!last || p.importedAt > last.importedAt) last = p
-    list = last ? list.filter((p) => p.importId === last!.importId) : []
-  } else if (src.kind === 'collection') {
-    const c = s.collections.find((c) => c.id === src.id)
-    if (!c) list = []
-    else if (c.kind === 'smart' && c.rules) list = list.filter((p) => matches(p, c.rules!))
-    else { const set = new Set(c.photoIds); list = list.filter((p) => set.has(p.id)) }
+/** is this path the folder itself, or somewhere inside it? */
+export const isInside = (path: string, folder: string) => path === folder || path.startsWith(folder.replace(/[\\/]$/, '') + (folder.includes('\\') ? '\\' : '/'))
+/** the photos of a collection that are still in the library */
+export const members = (c: Collection, photos: Map<string, Photo>): Photo[] =>
+  c.kind === 'smart' && c.rules ? [...photos.values()].filter((p) => matches(p, c.rules!)) : [...new Set(c.photoIds)].flatMap((id) => photos.get(id) ?? [])
+const compare = (a: string | number, b: string | number) => (a < b ? -1 : a > b ? 1 : 0)
+
+/** the photos of a source, before the filter */
+export function inSource(photos: Map<string, Photo>, src: LibrarySource, collections: Collection[] = []): Photo[] {
+  const all = [...photos.values()]
+  switch (src.kind) {
+    case 'all': return all
+    case 'picks': return all.filter((p) => p.flag === 'pick')
+    case 'rejects': return all.filter((p) => p.flag === 'reject')
+    case 'edited': return all.filter((p) => p.edited)
+    case 'folder': return all.filter((p) => isInside(p.folder, src.path))
+    case 'collection': { const c = collections.find((c) => c.id === src.id); return c ? members(c, photos) : [] }
+    case 'lastImport': {
+      let last = all[0]
+      for (const p of all) if (p.importedAt > last.importedAt) last = p
+      return all.filter((p) => p.importId === last.importId)
+    }
   }
-  list = list.filter((p) => matches(p, s.filter))
-  const { key, desc } = s.sort
-  const d = desc ? -1 : 1
-  list.sort((a, b) => {
-    const x = a[key] ?? '', y = b[key] ?? ''
-    return x < y ? -d : x > y ? d : a.fileName < b.fileName ? -1 : a.fileName > b.fileName ? 1 : (a.copyName ?? '') < (b.copyName ?? '') ? -1 : 1
-  })
+}
+function computeVisible(s: Pick<LibraryState, 'photos' | 'collections' | 'source' | 'filter' | 'sort'>): string[] {
+  const list = inSource(s.photos, s.source, s.collections).filter((p) => matches(p, s.filter))
+  const { key, desc } = s.sort, d = desc ? -1 : 1
+  list.sort((a, b) => d * compare(a[key] ?? '', b[key] ?? '') || compare(a.fileName, b.fileName) || compare(a.copyName ?? '', b.copyName ?? ''))
   return list.map((p) => p.id)
 }
 
@@ -147,11 +150,9 @@ export const useLibrary = create<LibraryState>((set, get) => ({
     const prev = t.map((id) => get().photos.get(id)!).filter(Boolean)
     const { addKeywords, removeKeywords, ...plain } = patch
     get().upsert(prev.map((p) => ({ ...p, ...plain, keywords: [...new Set([...(plain.keywords ?? p.keywords), ...(addKeywords ?? [])])].filter((k) => !removeKeywords?.includes(k)) })))
-    try { get().upsert(await api.patchPhotos(t, patch)) } catch (e) { get().upsert(prev); toast.error('Couldn’t save that change', (e as Error).message) }
-  },
-  async toggleFlag(f, ids) {
-    const t = ids ?? get().targets()
-    await get().setMeta({ flag: t.every((id) => get().photos.get(id)?.flag === f) ? null : f }, t)
+    try { get().upsert(await api.patchPhotos(t, patch)) } catch (e) { get().upsert(prev); toast.error('Couldn’t save that change', e) }
   },
   targets() { const s = get(); return s.selection.size ? s.visible.filter((id) => s.selection.has(id)) : s.activeId ? [s.activeId] : [] },
 }))
+/** several fields at once; draws again only when one of them changes */
+export const useLib = <K extends keyof LibraryState>(...keys: K[]) => useLibrary(useShallow((s) => Object.fromEntries(keys.map((k) => [k, s[k]])) as Pick<LibraryState, K>))

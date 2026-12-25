@@ -4,12 +4,15 @@ from __future__ import annotations
 import ctypes
 import os
 import re
+import shutil
 import string
 import subprocess
 import sys
 import time
+from contextlib import suppress
+from itertools import islice
 from pathlib import Path
-from typing import Iterable
+from typing import Any
 
 from .backends import Backends
 from .jobs import UserError
@@ -25,10 +28,6 @@ _JPEG = {"jpg", "jpeg", "heic", "heif", "hif"}
 MAX_FILES = 5000
 COUNT_SECONDS = 0.25
 COUNT_ENTRIES = 3000
-
-
-def ext_of(name: str) -> str:
-    return os.path.splitext(name)[1].lower().lstrip(".")
 
 
 def is_hidden(name: str) -> bool:
@@ -49,26 +48,30 @@ def _win_hidden(e: os.DirEntry) -> bool:
         return True
 
 
-def pair_up(names: Iterable[str], raw_exts: frozenset[str], other_exts: frozenset[str]) -> tuple[list[str], dict[str, str]]:
+def read_folder(folder: str, follow_links: bool = False, limit: int | None = None) -> tuple[list[os.DirEntry], list[str]]:
+    """(subfolders worth opening, file names) of one folder, unsorted. Entries that can't be examined are left out."""
+    dirs, files = [], []
+    with os.scandir(folder) as it:
+        for e in islice(it, limit):
+            with suppress(OSError):
+                if e.is_dir(follow_symlinks=follow_links):
+                    if is_browsable_dir(e.name):
+                        dirs.append(e)
+                elif e.is_file():
+                    files.append(e.name)
+    return dirs, files
+
+
+def pair_up(names: list[str], raw: Any) -> tuple[list[str], dict[str, str]]:
     """Splits the file names of ONE folder into (photos, {raw name: camera JPEG or HEIF beside it}).
     A RAW and its camera JPEG are one photo."""
-    raws: dict[str, str] = {}
-    others: list[str] = []
-    for n in names:
-        if is_hidden(n):
-            continue
-        e = ext_of(n)
-        if e in raw_exts:
-            raws[os.path.splitext(n)[0].lower()] = n
-            others.append(n)
-        elif e in other_exts:
-            others.append(n)
+    parts = [(n, *os.path.splitext(n.lower())) for n in names if not is_hidden(n)]
+    raws = {stem: n for n, stem, ext in parts if ext[1:] in raw.RAW_EXTS}
     photos, siblings = [], {}
-    for n in others:
-        raw = raws.get(os.path.splitext(n)[0].lower())
-        if raw and raw != n and ext_of(n) in _JPEG:
-            siblings.setdefault(raw, n)
-        else:
+    for n, stem, ext in parts:
+        if ext[1:] in _JPEG and stem in raws:
+            siblings.setdefault(raws[stem], n)
+        elif ext[1:] in raw.RAW_EXTS or ext[1:] in raw.IMAGE_EXTS:
             photos.append(n)
     return photos, siblings
 
@@ -85,74 +88,53 @@ def friendly_os_error(e: OSError, path: str) -> UserError:
     return UserError(f"“{name}” can’t be read: {e.strerror or e}.", 400)
 
 
-def _count(path: str, exts: tuple[frozenset[str], frozenset[str]], budget: dict, depth: int = 0) -> int:
+def _is_private(folder: str) -> bool:
+    """Whether looking inside, from a folder further up, would make macOS ask the person for permission."""
+    return MAC and os.path.basename(folder).lower() in _MAC_PRIVATE and os.path.realpath(os.path.dirname(folder)) == os.path.realpath(Path.home())
+
+
+def _count(path: str, raw: Any, budget: dict, depth: int = 0) -> int:
     """Photos in a folder and below it, giving up when the time or entry budget is spent."""
-    if budget["left"] <= 0 or time.monotonic() > budget["end"]:
+    if budget["left"] <= 0 or time.monotonic() > budget["end"] or _is_private(path):
         return 0
-    names, dirs = [], []
     try:
-        with os.scandir(path) as it:
-            for e in it:
-                budget["left"] -= 1
-                if budget["left"] <= 0:
-                    break
-                try:
-                    if e.is_dir(follow_symlinks=False):
-                        if is_browsable_dir(e.name):
-                            dirs.append(e.path)
-                    else:
-                        names.append(e.name)
-                except OSError:
-                    pass
+        dirs, names = read_folder(path, limit=budget["left"])
     except OSError:
         return 0
-    n = len(pair_up(names, *exts)[0])
+    budget["left"] -= len(dirs) + len(names)
+    n = len(pair_up(names, raw)[0])
     if depth < 3:
-        for d in dirs:
-            if names and os.path.basename(d) == "Exports":  # the import skips Ephoto's own output too
-                continue
-            n += _count(d, exts, budget, depth + 1)
+        # the import skips Ephoto's own output too
+        n += sum(_count(d.path, raw, budget, depth + 1) for d in dirs if not (names and d.name == "Exports"))
     return n
 
 
 def listing(path: str, backends: Backends) -> dict:
     """An FsListing. photoCount of an entry includes its subfolders (bounded, so it can be low for huge trees);
     photoCount of the listing itself is the photos directly inside."""
-    home = str(Path.home())
-    path = os.path.abspath(os.path.expanduser(path)) if path else home
-    exts = backends.exts()
-    dirs, names = [], []
+    path = os.path.abspath(os.path.expanduser(path or "~"))
+    raw = backends.raw
     try:
-        with os.scandir(path) as it:
-            for e in it:
-                try:
-                    if e.is_dir():
-                        if is_browsable_dir(e.name) and not _win_hidden(e):
-                            dirs.append((e.name, e.path))
-                    else:
-                        names.append(e.name)
-                except OSError:
-                    pass
+        dirs, names = read_folder(path, follow_links=True)
     except OSError as e:
         raise friendly_os_error(e, path) from e
-    natural = lambda s: [int(t) if t.isdigit() else t.casefold() for t in re.split(r"(\d+)", s)]  # noqa: E731
-    dirs.sort(key=lambda d: natural(d[0]))
-    photos, _ = pair_up(names, *exts)
-    photos.sort(key=natural)
-    entries, end = [], time.monotonic() + COUNT_SECONDS
-    at_home = MAC and os.path.realpath(path) == os.path.realpath(home)
-    for name, full in dirs:
-        n = 0
-        if not (at_home and name.lower() in _MAC_PRIVATE):
-            n = _count(full, exts, {"left": COUNT_ENTRIES, "end": end})
-        entries.append({"name": name, "path": full, "isDir": True, "photoCount": n})
+    natural = lambda s: [int(t) if t.isdecimal() else t.casefold() for t in re.split(r"(\d+)", s)]  # noqa: E731
+    photos = sorted(pair_up(names, raw)[0], key=natural)
+    end = time.monotonic() + COUNT_SECONDS
+    entries = [{"name": d.name, "path": d.path, "isDir": True, "photoCount": _count(d.path, raw, {"left": COUNT_ENTRIES, "end": end})}
+               for d in sorted(dirs, key=lambda d: natural(d.name)) if not _win_hidden(d)]
     entries += [{"name": n, "path": os.path.join(path, n), "isDir": False, "photoCount": 1} for n in photos[:MAX_FILES]]
     parent = os.path.dirname(path)
-    return {"path": path, "parent": parent if parent and parent != path else None, "entries": entries, "places": places(),
+    return {"path": path, "parent": parent if parent != path else None, "entries": entries, "places": places(),
             "photoCount": len(photos)}
 
 
 # ---- places
+# name: (Windows folder id, key in the Linux user-dirs file)
+_USER_DIRS = {"Pictures": ("33E28130-4E1E-4676-835A-98395C3BC3BB", "PICTURES"), "Desktop": ("B4BFCC3A-DB2C-424C-B029-7FE99A87C641", "DESKTOP"),
+              "Downloads": ("374DE290-123F-4565-9164-39C4925E467B", "DOWNLOAD")}
+
+
 def _known_folder(guid: str) -> str | None:
     """Windows can keep Pictures or Desktop elsewhere (OneDrive); ask it."""
     try:
@@ -169,30 +151,23 @@ def _known_folder(guid: str) -> str | None:
     return None
 
 
-def _user_dirs() -> dict[str, str]:
-    home = Path.home()
-    out = {"pictures": str(home / "Pictures"), "desktop": str(home / "Desktop"), "downloads": str(home / "Downloads")}
+def _user_dir(name: str) -> str:
+    home, (guid, key) = Path.home(), _USER_DIRS[name]
+    found = None
     if WIN:
-        for k, guid in (("pictures", "33E28130-4E1E-4676-835A-98395C3BC3BB"), ("desktop", "B4BFCC3A-DB2C-424C-B029-7FE99A87C641"),
-                        ("downloads", "374DE290-123F-4565-9164-39C4925E467B")):
-            out[k] = _known_folder(guid) or out[k]
+        found = _known_folder(guid)
     elif not MAC:
-        try:
+        with suppress(OSError):
             text = (Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "user-dirs.dirs").read_text()
-            for k, key in (("pictures", "PICTURES"), ("desktop", "DESKTOP"), ("downloads", "DOWNLOAD")):
-                if m := re.search(rf'^XDG_{key}_DIR="(.+?)"', text, re.M):
-                    out[k] = m[1].replace("$HOME", str(home))
-        except OSError:
-            pass
-    return out
+            if m := re.search(rf'^XDG_{key}_DIR="(.+?)"', text, re.M):
+                found = m[1].replace("$HOME", str(home))
+    return found or str(home / name)
 
 
 def _subdirs(root: str) -> list[str]:
-    try:
-        with os.scandir(root) as it:
-            return sorted(e.path for e in it if not is_hidden(e.name) and not e.is_symlink() and e.is_dir())
-    except OSError:
-        return []
+    with suppress(OSError):
+        return sorted(d.path for d in read_folder(root)[0])
+    return []
 
 
 def _volumes() -> list[tuple[str, str]]:
@@ -204,13 +179,10 @@ def _volumes() -> list[tuple[str, str]]:
         out, mask = [], k32.GetLogicalDrives()
         for i, letter in enumerate(string.ascii_uppercase):
             root = f"{letter}:\\"
-            if not mask >> i & 1 or k32.GetDriveTypeW(root) not in (2, 3, 4):  # removable, fixed, network
-                continue
-            if not os.path.isdir(root):
-                continue
-            label = ctypes.create_unicode_buffer(261)
-            k32.GetVolumeInformationW(root, label, 261, None, None, None, None, 0)
-            out.append((f"{label.value or 'Drive'} ({letter}:)", root))
+            if mask >> i & 1 and k32.GetDriveTypeW(root) in (2, 3, 4) and os.path.isdir(root):  # removable, fixed, network
+                label = ctypes.create_unicode_buffer(261)
+                k32.GetVolumeInformationW(root, label, 261, None, None, None, None, 0)
+                out.append((f"{label.value or 'Drive'} ({letter}:)", root))
         return out
     user, vols = os.environ.get("USER", ""), []
     for base in ("/media", "/run/media"):
@@ -225,10 +197,10 @@ def _volumes() -> list[tuple[str, str]]:
 
 def places() -> list[dict]:
     out = [{"name": "Home", "path": str(Path.home()), "kind": "home"}]
-    dirs = _user_dirs()
-    for kind, name in (("pictures", "Pictures"), ("desktop", "Desktop"), ("downloads", "Downloads")):
-        if os.path.isdir(dirs[kind]) and dirs[kind] != out[0]["path"]:
-            out.append({"name": name, "path": dirs[kind], "kind": kind})
+    for name in _USER_DIRS:
+        path = _user_dir(name)
+        if os.path.isdir(path) and path != out[0]["path"]:
+            out.append({"name": name, "path": path, "kind": name.lower()})
     cams, vols = [], []
     for name, p in _volumes():
         camera = os.path.isdir(os.path.join(p, "DCIM"))
@@ -251,22 +223,16 @@ def reveal(path: str) -> None:
             # explorer needs its own quoting, which list2cmdline would break; a path can't contain a double quote
             subprocess.Popen(f'explorer "{path}"' if isdir else f'explorer /select,"{path}"')
         else:
-            if not isdir:
+            if not isdir and shutil.which("gdbus"):
                 uri = Path(path).as_uri().replace("'", "%27")
                 r = subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.FileManager1", "--object-path",
                                     "/org/freedesktop/FileManager1", "--method", "org.freedesktop.FileManager1.ShowItems", f"['{uri}']", ""],
-                                   timeout=5, **quiet) if _which("gdbus") else None
-                if r is not None and r.returncode == 0:
+                                   timeout=5, **quiet)
+                if r.returncode == 0:
                     return
-                path = os.path.dirname(path)
-            subprocess.Popen(["xdg-open", path], start_new_session=True, **quiet)
+            subprocess.Popen(["xdg-open", path if isdir else os.path.dirname(path)], start_new_session=True, **quiet)
     except (OSError, subprocess.SubprocessError) as e:
         raise UserError(f"The file manager couldn’t be opened. The file is at {path}", 501) from e
-
-
-def _which(name: str) -> str | None:
-    import shutil
-    return shutil.which(name)
 
 
 def trash(path: str) -> None:

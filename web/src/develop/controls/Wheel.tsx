@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { GradeWheel } from '../../types/edits'
-import { clamp } from '../geometry'
+import { clamp, localPt } from '../geometry'
 import { useDrag } from '../params'
 
 /** Hue/saturation wheel. Drag the dot; Shift keeps the hue, Cmd/Ctrl moves slowly, double-click resets. */
@@ -21,17 +21,16 @@ export function Wheel({ label, value, size, onChange, onCommit }: { label: strin
   }, [size])
   const a = (value.hue * Math.PI) / 180, px = R + Math.cos(a) * (value.sat / 100) * R, py = R - Math.sin(a) * (value.sat / 100) * R
   const down = useDrag((e) => {
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    let x = px, y = py
-    const near = Math.hypot(e.clientX - r.left - px, e.clientY - r.top - py) < 10
+    const [atX, atY] = localPt(e.currentTarget, e)
+    let x = px, y = py, lx = e.clientX, ly = e.clientY
     const emit = (keepHue: boolean) => {
       const dx = x - R, dy = R - y
       let hue = ((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360, sat = clamp((Math.hypot(dx, dy) / R) * 100, 0, 100)
       if (keepHue) { const c = Math.cos(a), s = Math.sin(a); hue = value.hue; sat = clamp(((dx * c + dy * s) / R) * 100, 0, 100) }
       onChange({ hue: Math.round(hue), sat: Math.round(sat) })
     }
-    if (!near) { x = e.clientX - r.left; y = e.clientY - r.top; emit(e.shiftKey) }
-    let lx = e.clientX, ly = e.clientY
+    // a press away from the dot brings it there first
+    if (Math.hypot(atX - px, atY - py) >= 10) { x = atX; y = atY; emit(e.shiftKey) }
     return {
       move(ev) { const k = ev.metaKey || ev.ctrlKey ? 0.2 : 1; x += (ev.clientX - lx) * k; y += (ev.clientY - ly) * k; lx = ev.clientX; ly = ev.clientY; emit(ev.shiftKey) },
       up: onCommit,

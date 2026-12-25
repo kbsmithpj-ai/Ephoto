@@ -1,10 +1,12 @@
 """Auto tone, white balance, horizon and the photo's middle brightness."""
 from __future__ import annotations
 
+import copy
+
 import cv2
 import numpy as np
 
-from ._img import LRU, LUMA, blur, resize_long, smoothstep
+from ._img import LRU, LUMA, area, blur, resize_long, smoothstep
 
 _cache = LRU(1 << 20)
 GREY = float(np.log2(0.18))
@@ -13,7 +15,7 @@ GREY = float(np.log2(0.18))
 def _tone(lin, ev):
     """Restrained settings in Lightroom-like units, judged on log2 brightness after baselineEv."""
     s = blur(resize_long(lin, 512), 0.7)
-    s = s[int(0.02 * s.shape[0]):, :] if s.shape[0] > 50 else s
+    s = s[int(0.02 * s.shape[0]):]
     y = np.log2(np.maximum(s @ LUMA, 2.0 ** -14)) + ev
     h, w = y.shape
     yy, xx = np.mgrid[-1:1:h * 1j, -1:1:w * 1j]
@@ -29,8 +31,7 @@ def _tone(lin, ev):
     want = GREY - 0.45
     d = want - key
     e = 0.45 * np.sign(d) * max(0.0, abs(d) - 0.35)
-    low_key = smoothstep(GREY - 2.2, GREY - 4.5, key) if key < GREY - 2.2 else 0.0
-    e *= 1 - 0.55 * float(low_key)
+    e *= 1 - 0.55 * float(smoothstep(GREY - 2.2, GREY - 4.5, key))
     # exposure may not push the brightest few percent far over; highlights can bring back about a stop
     head = 1.0 - p99
     if e > 0:
@@ -45,10 +46,11 @@ def _tone(lin, ev):
     contrast = np.clip((3.6 - span) * 7, -6, 16)
     # flat, dull colour gains a little; anything already colourful is left alone
     mx, mn = s.max(2), s.min(2)
-    sat = float(np.mean(((mx - mn) / np.maximum(mx, 1e-4))[mx > 2.0 ** (-6 - ev)])) if (mx > 2.0 ** (-6 - ev)).any() else 0.0
+    lit = mx > 2.0 ** (-6 - ev)
+    sat = float(np.mean(((mx - mn) / np.maximum(mx, 1e-4))[lit])) if lit.any() else 0.0
     vib = 0.0 if sat < 0.015 else float(np.clip((0.55 - sat) * 26, 0, 12))   # nothing for monochrome
-    r = lambda x, step=1: float(round(float(x) / step) * step)
-    return {"exposure": round(r(e, 0.05), 2), "contrast": r(contrast), "highlights": r(highlights) + 0.0, "shadows": r(shadows), "whites": r(whites), "blacks": r(blacks), "vibrance": r(vib)}
+    whole = {"contrast": contrast, "highlights": highlights, "shadows": shadows, "whites": whites, "blacks": blacks, "vibrance": vib}
+    return {"exposure": round(round(e / 0.05) * 0.05, 2), **{k: float(round(float(v))) for k, v in whole.items()}}
 
 
 def _coherence(d, angles):
@@ -56,19 +58,15 @@ def _coherence(d, angles):
 
     An edge that crosses the frame keeps its sign from side to side; ripples, leaves and grass cancel."""
     h, w = d.shape
-    best, rows = np.zeros(len(angles), np.float32), np.zeros(len(angles), int)
+    best = np.zeros(len(angles), np.float32)
     m = max(2, int(0.06 * h))
     nx = max(8, w // 40)
     for i, a in enumerate(angles):
         t = float(np.tan(np.radians(a)))
         r = cv2.warpAffine(d, np.float32([[1, 0, 0], [t, 1, -t * w / 2]]), (w, h), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_CONSTANT)
         # mean over short runs, then the share of runs that agree: a short strong edge must not win
-        c = cv2.resize(r, (nx, h), interpolation=cv2.INTER_AREA)
-        v = np.abs(np.clip(c * 1.5, -1, 1).mean(1))
-        v[:m] = v[h - m:] = 0
-        rows[i] = int(np.argmax(v))
-        best[i] = v[rows[i]]
-    return best, rows
+        best[i] = np.abs(np.clip(area(r, nx, h) * 1.5, -1, 1).mean(1))[m:h - m].max(initial=0)
+    return best
 
 
 def _signed(y, sigma):
@@ -81,21 +79,20 @@ def _signed(y, sigma):
 
 
 def _peak(d, rng):
+    """(angle within +-rng of the strongest line, its coherence, that of the best clearly different angle)"""
     h, w = d.shape
-    small = cv2.resize(d, (w // 2, h // 2), interpolation=cv2.INTER_AREA)
     c = np.arange(-rng, rng + 0.01, 0.4)
-    s, _ = _coherence(small, c)
+    s = _coherence(area(d, w // 2, h // 2), c)
     a0 = c[int(np.argmax(s))]
     f = np.arange(a0 - 0.5, a0 + 0.51, 0.1)
-    q, rows = _coherence(d, f)
+    q = _coherence(d, f)
     i = int(np.argmax(q))
     a = float(f[i])
     if 0 < i < len(f) - 1:
         den = q[i - 1] - 2 * q[i] + q[i + 1]
         if den < 0:
             a += float(np.clip(0.05 * (q[i - 1] - q[i + 1]) / den, -0.05, 0.05))
-    other = s[np.abs(c - a0) > 1.6]
-    return a, float(q[i]), float(other.max()) if len(other) else 0.0, int(rows[i])
+    return a, float(q[i]), float(s[np.abs(c - a0) > 1.6].max())
 
 
 def _plumb(y):
@@ -135,7 +132,7 @@ def _straighten(lin, ev):
     """Rotation that levels the picture. Confidence 0.5 = sure enough to rotate it unasked."""
     a = resize_long(lin, 900)
     y = np.log2(np.maximum(a @ LUMA, 0) + 0.004)
-    h, s, s2, _ = _peak(_signed(y, 1.2), 11.0)
+    h, s, s2 = _peak(_signed(y, 1.2), 11.0)
     p, up = _plumb(y)
     level = float(smoothstep(0.32, 0.64, s) * (1 - smoothstep(0.7, 1.0, s2 / max(s, 1e-6))))
     agree = np.abs(h - p) < 0.9
@@ -155,17 +152,11 @@ def _straighten(lin, ev):
 
 def analyze(key, get_linear, info):
     ev = float(info.get("baselineEv") or 0.0)
-    r = _cache.get((key, ev))
-    if r is None:
-        lin = get_linear("preview").astype(np.float32)
-        lin = resize_long(lin, 1400) if max(lin.shape) > 1400 else lin
+
+    def make():
+        lin = resize_long(get_linear("preview"), 1400)
         wb = info.get("autoWb") or info.get("asShot") or {"temp": 6500.0, "tint": 0.0}
         y = np.maximum(lin[::3, ::3] @ LUMA, 2.0 ** -14)
-        r = {"tone": _tone(lin, ev), "wb": {"temp": float(wb["temp"]), "tint": float(wb["tint"])},
-             "straighten": _straighten(lin, ev), "medianEv": round(float(np.log2(np.median(y)) + ev), 3)}
-        _cache.put((key, ev), r, 1000)
-    return {k: dict(v) if isinstance(v, dict) else v for k, v in r.items()}
-
-
-def clear():
-    _cache.clear()
+        return {"tone": _tone(lin, ev), "wb": {"temp": float(wb["temp"]), "tint": float(wb["tint"])},
+                "straighten": _straighten(lin, ev), "medianEv": round(float(np.log2(np.median(y)) + ev), 3)}, 1000
+    return copy.deepcopy(_cache.once((key, ev), make))

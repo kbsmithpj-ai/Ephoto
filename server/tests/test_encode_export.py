@@ -1,5 +1,6 @@
 import io
 import os
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -100,6 +101,26 @@ def test_photos_of_one_export_never_replace_each_other(src, tmp_path, conflict):
     assert sorted(os.listdir(out)) == sorted(new)
 
 
+def test_names_of_one_export_stay_apart(tmp_path):
+    claim = lambda name, **k: encode._claim("apart", tmp_path, name, "jpg", **k).name
+    assert [claim("X"), claim("x")] == ["X.jpg", "x-2.jpg"]
+    # X-2 is not on the disk yet, but another photo is about to write it
+    assert claim("X", create=True) == "X-3.jpg"
+    # Mac disks take both spellings of é for the same file
+    assert [claim(unicodedata.normalize(f, "é")) for f in ("NFC", "NFD")][1].endswith("-2.jpg")
+
+
+@pytest.mark.parametrize("mode", ["all", "copyright"])
+def test_what_the_user_cleared_stays_out_of_the_file(tmp_path, mode):
+    ifd0 = {0x010F: encode._ascii("Canon"), 0x010E: encode._ascii("private"), 0x013B: encode._ascii("Ana  "), 0x4746: encode._short(5),
+            0x8298: encode._ascii("(c) Ana")}
+    p = tmp_path / "a.jpg"
+    Image.fromarray(quadrants()).save(p, exif=b"Exif\0\0" + encode._exif_block((ifd0, {}, {})))
+    m = fuji.load_meta(_go(str(p), photo={"fileName": "a.jpg", "caption": "", "copyright": "", "rating": 0}, metadata=mode)["path"])
+    f = fuji.photo_fields(m)
+    assert (f["caption"], f["copyright"], f["rating"], m.ifd0[0x013B]) == ("", "", 0, "Ana")
+
+
 def test_parallel_rename_never_collides(src):
     with ThreadPoolExecutor(8) as ex:
         out = list(ex.map(lambda i: _go(src, naming="same")["path"], range(24)))
@@ -147,6 +168,6 @@ def test_watermark(pos, bits):
 def test_raf_exif():
     p = sample("X-T3_compressed.RAF")
     parts = encode._exif_parts(p, {}, {}, 100, 50)
-    im = Image.open(io.BytesIO(encode._jpeg(np.zeros((50, 100, 3), np.uint8), 80, encode.icc_profile("srgb"), encode._exif_block(parts), None)))
+    im = Image.open(io.BytesIO(encode._pillow(np.zeros((50, 100, 3), np.uint8), "JPEG", encode._exif_block(parts), b"")))
     x = im.getexif().get_ifd(0x8769)
     assert im.getexif()[0x0110] == "X-T3" and x[0xA434] == "XF35mmF2 R WR" and 0x927C not in x

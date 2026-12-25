@@ -20,8 +20,8 @@ async function applyAfter(then: string | undefined, ids: string[]) {
 const showLast = () => { const s = useLibrary.getState(); s.setSource({ kind: 'lastImport' }); if (s.view !== 'develop') s.setView('grid') }
 
 export async function startImport(o: ImportOptions): Promise<void> {
-  const first = !useLibrary.getState().photos.size
-  const job = await api.importPaths({ paths: o.paths, recursive: o.recursive, mode: o.mode, dest: o.dest, keywords: o.keywords, copyright: o.copyright })
+  const first = !useLibrary.getState().photos.size, { then, ...what } = o
+  const job = await api.importPaths(what)
   putJob(job)
   void (async () => {
     const j = await whenJobEnds(job.id)
@@ -30,19 +30,17 @@ export async function startImport(o: ImportOptions): Promise<void> {
     if (j.state === 'error') return void toast.error('The import stopped', j.message)
     if (added.length && !first) toast.success(`${nPhotos(added.length)} added`, /^Added [\d,]+ photos?\.$/.test(j.message) ? undefined : j.message, { label: 'Show them', run: showLast })
     else if (!added.length) toast.show('No new photos', j.message)
-    await applyAfter(o.then, added.map((p) => p.id))
+    await applyAfter(then, added.map((p) => p.id))
   })()
 }
 
 /** files dropped from the desktop: they are copied into Ephoto's Uploads folder, since a browser can't reveal where they came from */
 export async function uploadFiles(dropped: File[]) {
   const { files, paired } = withoutPairs(dropped)
-
   const id = 'upload-' + uid(), importId = uid()
   let stop = false, done = 0, i = 0
   const errors: { name: string; message: string }[] = [], got: Photo[] = []
-  const title = `Adding ${nPhotos(files.length)}`
-  putJob({ id, kind: 'upload', title, total: files.length, cancel: () => { stop = true } })
+  putJob({ id, kind: 'upload', title: `Adding ${nPhotos(files.length)}`, total: files.length, cancel: () => { stop = true } })
   const worker = async () => {
     while (!stop && i < files.length) {
       const f = files[i++]
@@ -77,10 +75,11 @@ export async function filesFromDrop(dt: DataTransfer): Promise<File[]> {
     if (e.name.startsWith('.')) return
     if (e.isFile) { const f = await new Promise<File>((ok, no) => (e as FileSystemFileEntry).file(ok, no)); folderOf.set(f, e.fullPath.slice(0, -e.name.length)); out.push(f); return }
     const r = (e as FileSystemDirectoryEntry).createReader()
-    for (;;) { const part = await new Promise<FileSystemEntry[]>((ok, no) => r.readEntries(ok, no)); if (!part.length) break; for (const c of part) await walk(c) }
+    for (;;) { const part = await new Promise<FileSystemEntry[]>((ok, no) => r.readEntries(ok, no)); if (!part.length) break; for (const c of part) await tryWalk(c) }
   }
-  for (const e of entries) await walk(e).catch(() => {})
+  const tryWalk = (e: FileSystemEntry) => walk(e).catch(() => {}) // one unreadable file must not hide the rest of its folder
+  for (const e of entries) await tryWalk(e)
   // a folder brings its sidecars and videos along; a file dropped by hand is always tried, so its error is explained
   const direct = new Set(entries.filter((e) => e.isFile).map((e) => e.name))
-  return out.filter((f) => direct.has(f.name) || /\.(raf|dng|nef|cr2|cr3|arw|orf|rw2|pef|srw|jpe?g|tiff?|png|webp|heic|heif|hif)$/i.test(f.name))
+  return out.filter((f) => direct.has(f.name) || [RAW, CAMERA_JPEG, /\.(tiff?|png|webp)$/i].some((x) => x.test(f.name)))
 }

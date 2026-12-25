@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
-import { clamp } from '../geometry'
+import { cx, drag } from '../../ui/kit'
+import { clamp, localPart } from '../geometry'
 
 const LO = 2000, HI = 50000
 // equal steps on the slider are equal visual steps: mired scale, with the cool end compressed
@@ -13,15 +14,14 @@ export function TempSlider({ value, def, onChange, onCommit }: { value: number; 
   const [typing, setTyping] = useState<string | null>(null)
   const last = useRef(value); last.current = value
   const put = (k: number, commit: boolean) => { const v = clamp(Math.round(k), LO, HI); if (v !== last.current) { last.current = v; onChange(v) } if (commit) onCommit(v) }
-  const mod = Math.abs(value - def) > 1
   const down = (e: React.PointerEvent) => {
     if (e.button !== 0) return
-    const el = ref.current!, r = el.getBoundingClientRect()
+    const el = ref.current!, { width } = el.getBoundingClientRect()
     el.focus({ preventScroll: true }); el.setPointerCapture(e.pointerId)
-    let t = Math.abs(e.clientX - (r.left + u(last.current) * r.width)) < 9 ? u(last.current) : (put(snap(inv((e.clientX - r.left) / r.width)), false), (e.clientX - r.left) / r.width), x = e.clientX
-    const move = (ev: PointerEvent) => { t = clamp(t + ((ev.clientX - x) / r.width) * (ev.shiftKey ? 0.2 : 1), 0, 1); x = ev.clientX; put(snap(inv(t)), false) }
-    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up); onCommit(last.current) }
-    el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up)
+    // a press away from the thumb brings it there first
+    let x = e.clientX, t = localPart(el, e)[0]
+    if (Math.abs(t - u(last.current)) * width < 9) t = u(last.current); else put(snap(inv(t)), false)
+    drag(el, (ev) => { t = clamp(t + ((ev.clientX - x) / width) * (ev.shiftKey ? 0.2 : 1), 0, 1); x = ev.clientX; put(snap(inv(t)), false) }, () => onCommit(last.current))
   }
   const key = (e: React.KeyboardEvent) => {
     const d = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0
@@ -29,7 +29,7 @@ export function TempSlider({ value, def, onChange, onCommit }: { value: number; 
     else if (e.key === 'Backspace' || e.key === 'Delete') { e.stopPropagation(); put(def, true) }
   }
   return (
-    <div className={mod ? 'sl mod' : 'sl'}>
+    <div className={cx('sl', Math.abs(value - def) > 1 && 'mod')}>
       <span className="sl-label" onDoubleClick={() => put(def, true)}>Temperature</span>
       {typing === null
         ? <button type="button" className="sl-val num" tabIndex={-1} onClick={() => setTyping(String(Math.round(value)))}>{Math.round(value)} K</button>

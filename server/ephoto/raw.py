@@ -1,7 +1,7 @@
 """Decoding photos to linear Rec.2020 half floats, plus everything the engine needs to know about a file.
 
 RAW pixels: as-shot white balance applied, sensor clip of green = 1.0, no exposure or lens correction, camera framing, oriented.
-Levels: 'small' and 'preview' come from a half-size demosaic of the sensor data, 'full' from LibRaw's Markesteijn (X-Trans) or AHD (Bayer).
+Levels: 'small' and 'preview' come from a half-size demosaic of the sensor data, 'full' from LibRaw's Markesteijn (X-Trans, see xtrans.py) or AHD (Bayer).
 All three share black/white levels, matrix, framing and highlight reconstruction, so they agree in brightness and position.
 """
 from __future__ import annotations
@@ -27,7 +27,7 @@ import rawpy
 from numpy.lib.stride_tricks import sliding_window_view
 from PIL import Image, ImageCms, ImageOps
 
-from . import color, fuji
+from . import color, fuji, xtrans
 from .cache import PixelCache
 
 log = logging.getLogger("ephoto")
@@ -48,10 +48,16 @@ if ".avif" in Image.registered_extensions():
     IMAGE_EXTS.add("avif")
 Image.MAX_IMAGE_PIXELS = 700_000_000
 
-DECODE_VERSION = 3  # bump when decoded pixels change: old cache files are then ignored
+DECODE_VERSION = 4  # bump when decoded pixels change: old cache files are then ignored
 CPUS = os.cpu_count() or 4
 _bands = ThreadPoolExecutor(min(8, CPUS), "band")
 _cache = PixelCache()
+
+
+def _in_bands(job, h: int) -> list:
+    """job(first row, end row) for every part of a picture h rows high, on all cores."""
+    step = max(32, h // (CPUS * 3))
+    return list(_bands.map(lambda y: job(y, min(y + step, h)), range(0, h, step)))
 
 
 def _ext(path) -> str:
@@ -119,12 +125,13 @@ def _foreground():
 
 
 # ------------------------------------------------------------------ geometry
-def _level_size(w: int, h: int, level: str) -> tuple[int, int]:
-    edge = LEVELS[level]
-    if edge is None or max(w, h) <= edge:
-        return w, h
+def _fit(a: np.ndarray, edge: int | None) -> np.ndarray:
+    """Shrunk so that its longer side is at most `edge`."""
+    h, w = a.shape[:2]
+    if not edge or max(w, h) <= edge:
+        return a
     k = edge / max(w, h)
-    return max(1, round(w * k)), max(1, round(h * k))
+    return cv2.resize(a, (max(1, round(w * k)), max(1, round(h * k))), interpolation=cv2.INTER_AREA)
 
 
 def _oriented_size(w: int, h: int, orientation: int) -> tuple[int, int]:
@@ -133,25 +140,14 @@ def _oriented_size(w: int, h: int, orientation: int) -> tuple[int, int]:
 
 def _orient(a: np.ndarray, orientation: int) -> np.ndarray:
     """Applies an EXIF orientation. Works on any 2/4-byte or 8-bit HxWxC array."""
-    if orientation in (0, 1):
-        return a
     dt = a.dtype
     v = a.view(np.uint16) if dt == np.float16 else a
-    if orientation == 2:
-        v = cv2.flip(v, 1)
-    elif orientation == 3:
-        v = cv2.rotate(v, cv2.ROTATE_180)
-    elif orientation == 4:
-        v = cv2.flip(v, 0)
-    elif orientation == 5:
+    if orientation >= 5:
         v = cv2.transpose(v)
-    elif orientation == 6:
-        v = cv2.rotate(v, cv2.ROTATE_90_CLOCKWISE)
-    elif orientation == 7:
-        v = cv2.flip(cv2.transpose(v), -1)
-    elif orientation == 8:
-        v = cv2.rotate(v, cv2.ROTATE_90_COUNTERCLOCKWISE)
-    return v.view(dt) if dt == np.float16 else v
+    if orientation in (2, 3, 4, 6, 7, 8):
+        v = cv2.flip(v, {2: 1, 3: -1, 4: 0, 6: 1, 7: -1, 8: 0}[orientation])
+    return v.view(dt)
+
 
 
 def _raf_frame(m: fuji.Meta) -> tuple[tuple[int, int, int, int], tuple[int, int]] | None:
@@ -174,8 +170,7 @@ def _raf_frame(m: fuji.Meta) -> tuple[tuple[int, int, int, int], tuple[int, int]
     return (t, l, h, w), (fw, fh)
 
 
-def _libraw_frame(r: rawpy.RawPy) -> tuple[int, int, int, int]:
-    s = r.sizes
+def _libraw_frame(s: rawpy.ImageSizes) -> tuple[int, int, int, int]:
     t, l, h, w = s.crop_top_margin, s.crop_left_margin, s.crop_height, s.crop_width
     ok = (w > 0 and h > 0 and w >= s.width * 0.6 and h >= s.height * 0.6
           and t >= s.top_margin and l >= s.left_margin
@@ -191,21 +186,25 @@ class _Raw:
     """An opened RAW file with the numbers needed to turn sensor values into work space."""
 
     def __init__(self, path: str, meta: fuji.Meta):
-        self.path, self.meta = path, meta
+        self.meta, self.mosaic = meta, None
         self.r = rawpy.imread(path)
         try:
+            self.sizes = self.r.sizes
+            at = meta.fuji.get(0xF007)  # where the sensor data starts
+            parts = xtrans.unpack(path, at, _bands) if isinstance(at, int) else None
+            if parts:
+                self.r.close()
+                self.mosaic, self.r = parts
             self._describe()
         except BaseException:
             self.r.close()
             raise
 
     def _describe(self) -> None:
-        r = self.r
+        r, s = self.r, self.sizes
         fr = _raf_frame(self.meta) if self.meta.is_raf else None
-        s = r.sizes
         inside = fr and fr[0][0] + fr[0][2] <= s.raw_height and fr[0][1] + fr[0][3] <= s.raw_width
-        self.frame = fr[0] if inside else _libraw_frame(r)
-        self.sensor = fr[1] if inside else (self.frame[3], self.frame[2])
+        self.frame = fr[0] if inside else _libraw_frame(s)
         self.orientation = self.meta.orientation if self.meta.is_raf else _FLIP.get(s.flip, 1)
 
         wb = np.array(r.camera_whitebalance[:3], float)
@@ -217,28 +216,31 @@ class _Raw:
         x = np.array(r.rgb_xyz_matrix, float)[:3]
         if not np.isfinite(x).all() or abs(np.linalg.det(x)) < 1e-6:  # unknown camera or already-converted DNG
             x = np.linalg.inv(color.SRGB_TO_XYZ)
+        elif x[2, 0] > 0 and np.allclose(x[0], (1.3426, -0.6334, -0.1177)):
+            x[2, 0] *= -1  # LibRaw 0.21, the newest for Intel Macs, has this sign wrong for the X-T3 and its siblings
         self.xyz_to_cam = x
-        self._find_pattern()
         self.cam_to_work = color.cam_to_work(x)
+        self.black, self.white = np.array(r.black_level_per_channel, float)[:3], r.white_level
+        self.pattern = self._find_pattern()
 
-    def _find_pattern(self) -> None:
-        """self.pattern: 6x6 colour ids at the visible origin, or None when the file is not a one-colour-per-pixel mosaic.
-        self.trusted: False when LibRaw's own idea of an X-Trans pattern is wrong (it is for some 1.25x crop-mode files)."""
-        r = self.r
-        self.pattern, self.trusted = None, True
-        if r.raw_type != rawpy.RawType.Flat or r.raw_pattern is None or r.num_colors != 3:
-            return
+    def _find_pattern(self) -> np.ndarray | None:
+        """6x6 colour ids at the visible origin, or None when the file is not a one-colour-per-pixel mosaic."""
+        r, s = self.r, self.sizes
+        self.visible, self.xtrans = None, False
+        if r.raw_type != rawpy.RawType.Flat:
+            return None
+        sensor = r.raw_image if self.mosaic is None else self.mosaic
+        self.visible = sensor[s.top_margin:s.top_margin + s.height, s.left_margin:s.left_margin + s.width]
+        if r.raw_pattern is None or r.num_colors != 3:
+            return None
         p = np.array(r.raw_pattern)
-        tag = self.meta.raf.get(0x0131, b"")
+        tag = self.meta.raf.get(0x0131, b"")  # LibRaw misreads the pattern of some 1.25x crop-mode files
         if len(tag) == 36 and sorted(tag) == [0] * 8 + [1] * 20 + [2] * 8:
-            own = np.roll(np.frombuffer(tag, np.uint8)[::-1].reshape(6, 6), (-r.sizes.top_margin, -r.sizes.left_margin), (0, 1))
-            self.trusted = bool(np.array_equal(p, own))
-            p = own
-        p[p == 3] = 1  # second green
-        if p.shape == (6, 6):
-            self.pattern = p
-        elif p.shape == (2, 2) and sorted(p.ravel()) == [0, 1, 1, 2]:
-            self.pattern = np.tile(p, (3, 3))
+            p = np.roll(np.frombuffer(tag, np.uint8)[::-1].reshape(6, 6), (-s.top_margin, -s.left_margin), (0, 1))
+        p = np.where(p == 3, 1, p)  # second green
+        self.xtrans = p.shape == (6, 6)
+        bayer = p.shape == (2, 2) and sorted(p.ravel()) == [0, 1, 1, 2]
+        return p if self.xtrans else np.tile(p, (3, 3)) if bayer else None
 
     @property
     def size(self) -> tuple[int, int]:
@@ -254,18 +256,18 @@ class _Raw:
         self.close()
 
 
-def _demosaic_weights(pat: np.ndarray, gain: np.ndarray, black: np.ndarray, win: int, block: int):
-    """Least-squares (kriging) weights that turn a window of mosaic samples into RGB pixels of block x block sensor pixels.
+def _demosaic_weights(pat: np.ndarray, gain: np.ndarray, black: np.ndarray, win: int):
+    """Least-squares (kriging) weights that turn a window of mosaic samples into 3x3 RGB pixels of 2x2 sensor pixels each.
 
     Each output is the best linear estimate of the mean over its block from samples of the same colour, with weights that sum
     to one. The estimate is centred on the block for every phase of the mosaic, so there is no colour fringing or jitter.
-    Returns (win², (6/block)²·3) weights, already scaled by `gain`, and the matching black offset.
+    Returns (win², 27) weights, already scaled by `gain`, and the matching black offset.
     """
-    m, n_out = (win - 6) // 2, 6 // block
+    m = (win - 6) // 2
     yy, xx = (a.ravel() for a in np.mgrid[-m:6 + m, -m:6 + m])
     col = pat[yy % 6, xx % 6]
     cov = lambda dy, dx: np.exp(-np.hypot(dy, dx) / 8.0)
-    out = np.zeros((win * win, n_out ** 2 * 3))
+    out = np.zeros((win * win, 27))
     for c in range(3):
         i = np.nonzero(col == c)[0]
         n = len(i)
@@ -273,27 +275,23 @@ def _demosaic_weights(pat: np.ndarray, gain: np.ndarray, black: np.ndarray, win:
         a[:n, :n] = cov(yy[i][:, None] - yy[i], xx[i][:, None] - xx[i]) + 0.003 * np.eye(n)
         a[n, n] = 0
         inv = np.linalg.inv(a)
-        for q in range(n_out ** 2):
-            oy, ox = divmod(q, n_out)
-            k = sum(cov(yy[i] - (block * oy + u), xx[i] - (block * ox + v)) for u in range(block) for v in range(block)) / block ** 2
+        for q in range(9):
+            oy, ox = divmod(q, 3)
+            k = sum(cov(yy[i] - (2 * oy + u), xx[i] - (2 * ox + v)) for u in range(2) for v in range(2)) / 4
             out[i, q * 3 + c] = (inv @ np.r_[k, 1.0])[:n] * gain[c]
     return out.astype(np.float32), -(black[col] @ out).astype(np.float32)
 
 
-def _demosaic(raw: _Raw, block: int = 2) -> np.ndarray:
-    """White-balanced camera RGB, float32, unoriented, one pixel per block x block sensor pixels. Negative noise is kept.
-    block=2 is the fast half-size decode; block=1 stands in for LibRaw where it misreads the mosaic."""
-    r = raw.r
-    s = r.sizes
-    vis = r.raw_image_visible
-    t, l = raw.frame[0] - s.top_margin, raw.frame[1] - s.left_margin
-    h, w = raw.frame[2] // block * block, raw.frame[3] // block * block
+def _demosaic_half(raw: _Raw) -> np.ndarray:
+    """White-balanced camera RGB, float32, unoriented, one pixel per 2x2 sensor pixels. Negative noise is kept."""
+    vis = raw.visible
+    t, l = raw.frame[0] - raw.sizes.top_margin, raw.frame[1] - raw.sizes.left_margin
+    h, w = raw.frame[2] // 2 * 2, raw.frame[3] // 2 * 2
     pat = np.roll(raw.pattern, (-(t % 6), -(l % 6)), (0, 1))
-    black = np.array(r.black_level_per_channel, float)[:3]
-    scale = 1.0 / (r.white_level - black[1])
-    win, m, n_out = 8, 1, 6 // block
+    scale = 1.0 / (raw.white - raw.black[1])
+    win, m = 8, 1
     cy, cx = -(-h // 6), -(-w // 6)
-    wt, off = _demosaic_weights(pat, raw.wb * scale, black, win, block)
+    wt, off = _demosaic_weights(pat, raw.wb * scale, raw.black, win)
 
     # the frame plus one sample around it; outside the sensor, repeat values one mosaic period further in
     period = 2 if np.array_equal(pat, np.tile(pat[:2, :2], (3, 3))) else 6
@@ -308,7 +306,7 @@ def _demosaic(raw: _Raw, block: int = 2) -> np.ndarray:
     inside = fx == xs
     x0, x1 = int(np.argmax(inside)), len(xs) - int(np.argmax(inside[::-1]))
     n = 8
-    out = np.empty((cy * n_out, cx * n_out, 3), np.float32)
+    out = np.empty((cy * 3, cx * 3, 3), np.float32)
 
     def job(j: int) -> None:
         k = min(n, cy - j)
@@ -328,35 +326,27 @@ def _demosaic(raw: _Raw, block: int = 2) -> np.ndarray:
         x = v.reshape(k * cx, win * win).astype(np.float32)
         y = x @ wt
         y += off
-        out[j * n_out:(j + k) * n_out] = (y.reshape(k, cx, n_out, n_out, 3).transpose(0, 2, 1, 3, 4)
-                                         .reshape(k * n_out, cx * n_out, 3))
+        out[j * 3:(j + k) * 3] = y.reshape(k, cx, 3, 3, 3).transpose(0, 2, 1, 3, 4).reshape(k * 3, cx * 3, 3)
 
     list(_bands.map(job, range(0, cy, n)))
-    return out[:h // block, :w // block]
+    return out[:h // 2, :w // 2]
 
 
-def _postprocess(raw: _Raw, half: bool) -> tuple[np.ndarray, float]:
-    """LibRaw demosaic -> (uint16 white-balanced camera RGB in the frame, factor to green clip = 1)."""
-    wb = [float(v) for v in raw.wb] + [1.0]
-    r, s = raw.r, raw.r.sizes
-    # X-Trans: PPG selects Markesteijn 1-pass, AHD 3-pass. They are hard to tell apart at 200 % and 1-pass takes under half the time.
-    xtrans = r.raw_pattern is not None and r.raw_pattern.shape == (6, 6)
-    fast = xtrans and os.environ.get("EPHOTO_DEMOSAIC") != "best"
-    algo = rawpy.DemosaicAlgorithm.PPG if fast else rawpy.DemosaicAlgorithm.AHD
-    img = r.postprocess(demosaic_algorithm=algo, half_size=half, user_wb=wb,
-                        output_color=rawpy.ColorSpace.raw, output_bps=16, gamma=(1, 1), no_auto_bright=True,
-                        adjust_maximum_thr=0.0,  # otherwise LibRaw rescales by the brightest pixel of each photo
-                        highlight_mode=rawpy.HighlightMode.Ignore, user_flip=0)
-    if img.ndim == 2:
-        img = img[:, :, None]
-    if img.shape[2] == 1:
-        img = np.repeat(img, 3, axis=2)
+def _demosaic_full(raw: _Raw, half: bool = False) -> tuple[np.ndarray, float]:
+    """LibRaw demosaic -> (uint16 white-balanced camera RGB in the frame, factor to green clip = 1).
+    half=True: half size, for files that are not a mosaic."""
+    if raw.xtrans:
+        img = xtrans.demosaic(raw.visible, raw.pattern, raw.black, raw.white, raw.wb, raw.xyz_to_cam, _bands)
+    else:
+        img = raw.r.postprocess(demosaic_algorithm=rawpy.DemosaicAlgorithm.AHD, half_size=half, **xtrans.linear_params(raw.wb))
+    if img.shape[2:] in ((), (1,)):
+        img = np.repeat(img.reshape(*img.shape[:2], 1), 3, axis=2)
     d = 2 if half else 1
-    t, l = (raw.frame[0] - s.top_margin) // d, (raw.frame[1] - s.left_margin) // d
+    t, l = (raw.frame[0] - raw.sizes.top_margin) // d, (raw.frame[1] - raw.sizes.left_margin) // d
     h, w = raw.frame[2] // d, raw.frame[3] // d
     if t + h <= img.shape[0] and l + w <= img.shape[1]:
         img = img[t:t + h, l:l + w, :3]
-    return img, max(wb[:3]) / 65535.0
+    return img, max(raw.wb.max(), 1.0) / 65535.0
 
 
 # ------------------------------------------------------------------ highlights
@@ -371,16 +361,21 @@ def _colour_field(cam: np.ndarray, clip: np.ndarray) -> np.ndarray | None:
     """Small map of surface colour (channel shares, sum = 1) that carries the colour of unclipped pixels into clipped areas.
     Measured once on the half-size image and used for every level. None when nothing has clipped."""
     lo = (clip * 0.90).astype(np.float32)
-    if not (cam.reshape(-1, 3).max(axis=0) >= lo).any():
-        return None
     h, w = cam.shape[:2]
+    if not any(_in_bands(lambda y, end: bool((cam[y:end].reshape(-1, 3).max(axis=0) >= lo).any()), h)):
+        return None
     gw, gh = max(8, min(200, w)), max(8, min(200, w) * h // w)
     a = cam[::2, ::2]
-    bright = (a / clip.astype(np.float32)).max(axis=2)
-    wt = np.where((a < lo).all(axis=2), np.clip(bright, 0, 1) ** 3, 0).astype(np.float32)  # near the clip point counts most
-    share = np.maximum(a, 0)
-    share /= np.maximum(share.sum(axis=2, keepdims=True), 1e-6)
-    c = cv2.resize(share * wt[:, :, None], (gw, gh), interpolation=cv2.INTER_AREA)
+    share, wt = np.empty(a.shape, np.float32), np.empty(a.shape[:2], np.float32)
+
+    def job(y: int, end: int) -> None:
+        b = a[y:end]
+        near = np.clip((b / clip.astype(np.float32)).max(axis=2), 0, 1)
+        wt[y:end] = np.where((b < lo).all(axis=2), near * near * near, 0)  # near the clip point counts most
+        v = np.maximum(b, 0)
+        share[y:end] = v / np.maximum(v.sum(axis=2, keepdims=True), 1e-6) * wt[y:end, :, None]
+    _in_bands(job, len(a))
+    c = cv2.resize(share, (gw, gh), interpolation=cv2.INTER_AREA)
     d = cv2.resize(wt, (gw, gh), interpolation=cv2.INTER_AREA)
     # pull-push: average downwards, then fill holes from the coarser levels
     levels = [(c, d)]
@@ -446,34 +441,31 @@ def _unpack(d: dict | None) -> np.ndarray | None:
 def _to_work(cam: np.ndarray, mat: np.ndarray) -> np.ndarray:
     """float32 camera RGB -> float16 work space, in bands."""
     m = mat.astype(np.float32)
-    h = cam.shape[0]
     out = np.empty(cam.shape, np.float16)
-    step = max(32, h // (CPUS * 4))
 
-    def job(y: int) -> None:
-        out[y:y + step] = cv2.transform(cam[y:y + step], m)
-    list(_bands.map(job, range(0, h, step)))
+    def job(y: int, end: int) -> None:
+        out[y:end] = cv2.transform(cam[y:end], m)
+    _in_bands(job, len(cam))
     return out
 
 
 # ------------------------------------------------------------------ RAW levels
 def _noise_of_mosaic(raw: _Raw) -> float:
     """Std-dev of green at linear 0.18, from differences of neighbouring greens in the flattest parts of the frame."""
-    r = raw.r
     big = np.tile(raw.pattern, (2, 2))
     pair = next(((y, x, dy, dx) for dy, dx in ((0, 1), (1, 1), (1, 0)) for y in range(6) for x in range(6)
                  if big[y, x] == 1 and big[y + dy, x + dx] == 1), None)
     if pair is None:
         return 0.0
     y, x, dy, dx = pair
-    vis = r.raw_image_visible
+    vis = raw.visible
     a, b = vis[y:-7:6, x:-7:6].astype(np.float32), vis[y + dy:, x + dx:][:-7:6, ::6].astype(np.float32)
     n = 12
     h, w = min(a.shape[0], b.shape[0]) // n * n, min(a.shape[1], b.shape[1]) // n * n
     if h < n * 4 or w < n * 4:
         return 0.0
-    black = float(r.black_level_per_channel[1])
-    k = 1.0 / (r.white_level - black)
+    black = raw.black[1]
+    k = 1.0 / (raw.white - black)
     a, b = (a[:h, :w] - black) * k, (b[:h, :w] - black) * k
     blocks = lambda v: v.reshape(h // n, n, w // n, n).transpose(0, 2, 1, 3).reshape(-1, n * n)
     d, mean = blocks(a - b), blocks((a + b) * 0.5).mean(axis=1)
@@ -498,11 +490,10 @@ def _facts_of(raw: _Raw, noise: float, high: dict | None) -> dict:
 
 def _clip_levels(raw: _Raw) -> np.ndarray:
     """Clip point per white-balanced channel. Some bodies saturate a little below the nominal white level."""
-    r = raw.r
-    black, white = float(r.black_level_per_channel[1]), float(r.white_level)
+    black, white = raw.black[1], raw.white
     top = 1.0
-    if r.raw_type == rawpy.RawType.Flat:
-        v = r.raw_image_visible[::3, ::5]
+    if raw.visible is not None:
+        v = raw.visible[::3, ::5]
         mx = float(v.max())
         if mx < white and mx > 0.85 * white and (v >= mx - 2).mean() > 2e-4:
             top = (mx - black) / (white - black)
@@ -512,49 +503,42 @@ def _clip_levels(raw: _Raw) -> np.ndarray:
 def _decode_preview(path: str, key: str) -> np.ndarray:
     meta = fuji.load_meta(path)
     with _preview_gate, _Raw(path, meta) as raw:
-        r = raw.r
         clip = _clip_levels(raw)
         if raw.pattern is not None:
-            r.raw_image_visible  # unpack before the threads start
-            cam = _demosaic(raw)
+            cam = _demosaic_half(raw)
             noise = _noise_of_mosaic(raw)
         else:
-            img, k = _postprocess(raw, half=True)
+            img, k = _demosaic_full(raw, half=True)
             cam = img.astype(np.float32) * np.float32(k)
             noise = 0.0
         field = _colour_field(cam, clip)
         if field is not None:
             hh = cam.shape[0]
-            step = max(32, hh // (CPUS * 3))
-            list(_bands.map(lambda y: _rebuild_highlights(cam[y:y + step], clip, field, y, hh), range(0, hh, step)))
-        w, h = _level_size(*raw.size, "preview")
+            _in_bands(lambda y, end: _rebuild_highlights(cam[y:end], clip, field, y, hh), hh)
+        w, h = raw.size
+        k = min(1, LEVELS["preview"] / max(w, h))
+        w, h = max(1, round(w * k)), max(1, round(h * k))
         if (cam.shape[1], cam.shape[0]) != (w, h):
             cam = cv2.resize(cam, (w, h), interpolation=cv2.INTER_AREA if w < cam.shape[1] else cv2.INTER_CUBIC)
         _cache.write_json(key + "-facts", facts := _facts_of(raw, noise, _pack(field)))
-        _remember_facts(key, facts)
+        _keep(_facts_mem, key, facts)
         out = _orient(_to_work(cam, raw.cam_to_work), raw.orientation)
     return out
 
 
 def _decode_full(path: str, key: str) -> np.ndarray:
-    facts = _facts(path, key)
-    meta = fuji.load_meta(path)
-    with _full_gate, _Raw(path, meta) as raw:
-        clip = _clip_levels(raw)
-        if raw.trusted:
-            img, k = _postprocess(raw, half=False)
-        else:
-            img, k = _demosaic(raw, block=1), 1.0
+    field = _unpack(_facts(path, key)["highlights"])
+    with _full_gate, _Raw(path, fuji.load_meta(path)) as raw:
+        clip, mat = _clip_levels(raw), raw.cam_to_work.astype(np.float32)
+        img, k = _demosaic_full(raw)
         raw.close()
-        mat = raw.cam_to_work.astype(np.float32)
         h, w = img.shape[:2]
-        out = np.empty((h, w, 3), np.float16)
-        field = _unpack(facts["highlights"])
         step = 128
+        out = np.empty((h, w, 3), np.float16)
 
         def job(y: int) -> None:
-            top, end = max(y - 1, 0), min(y + step + 1, h)
-            cam = img[top:end].astype(np.float32)
+            top = max(y - 1, 0)
+            cam = img[top:y + step + 1].astype(np.float32)
             cam *= np.float32(k)
             # demosaicing errors show as single pixels of wrong colour: a median of the colour differences removes them
             g = cam[:, :, 1].copy()
@@ -569,12 +553,13 @@ def _decode_full(path: str, key: str) -> np.ndarray:
 
 
 _facts_mem: dict[str, dict] = {}
+_info_mem: dict[str, dict] = {}
 
 
-def _remember_facts(key: str, f: dict) -> None:
-    if len(_facts_mem) > 5000:
-        _facts_mem.clear()
-    _facts_mem[key] = f
+def _keep(mem: dict, key: str, v: dict) -> None:
+    if len(mem) > 5000:
+        mem.clear()
+    mem[key] = v
 
 
 def _facts(path: str, key: str) -> dict:
@@ -586,7 +571,7 @@ def _facts(path: str, key: str) -> dict:
         if f is None:  # pixels were cached but the facts file was lost
             _cache.once(key + "-redo", lambda: _decode_preview(path, key))
             f = _facts_mem[key]
-    _remember_facts(key, f)
+    _keep(_facts_mem, key, f)
     return f
 
 
@@ -646,6 +631,19 @@ def _curve_lut(curve, n: int) -> np.ndarray:
     return np.where(x >= d, np.maximum(a * x + b, 0) ** g + e, c * x + f).astype(np.float32)
 
 
+def _plain_rgb(im: Image.Image, icc: bytes | None) -> Image.Image:
+    """8-bit RGB on white. With a profile, the colour engine maps it to sRGB."""
+    if icc:
+        try:
+            im = ImageCms.profileToProfile(im, ImageCms.ImageCmsProfile(io.BytesIO(icc)), ImageCms.createProfile("sRGB"), outputMode="RGB")
+        except (ImageCms.PyCMSError, OSError, ValueError):
+            pass
+    if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info:
+        im = im.convert("RGBA")
+        im = Image.alpha_composite(Image.new("RGBA", im.size, "white"), im)
+    return im.convert("RGB")
+
+
 def _open_image(path: str) -> tuple[np.ndarray, np.ndarray, int]:
     """(encoded HxWx3 uint8/uint16/float32, XYZ matrix+curves as LUT, orientation)."""
     with Image.open(path) as im:
@@ -659,21 +657,8 @@ def _open_image(path: str) -> tuple[np.ndarray, np.ndarray, int]:
                 if b.dtype not in (np.uint16, np.float32):
                     b = b.astype(np.float32)
                 a = cv2.cvtColor(b, {2: cv2.COLOR_GRAY2RGB, 3: cv2.COLOR_BGR2RGB, 4: cv2.COLOR_BGRA2RGB}[2 if b.ndim == 2 else b.shape[2]])
-                tags = getattr(im, "tag_v2", None)
-                if tags is None or tags.get(0x0112, 1) == 1:
-                    pass
-        if a is None:
-            if icc and prof is None and im.mode != "L":  # table-based or CMYK profile: let the colour engine map it to sRGB
-                try:
-                    im = ImageCms.profileToProfile(im, ImageCms.ImageCmsProfile(io.BytesIO(icc)),
-                                                   ImageCms.createProfile("sRGB"), outputMode="RGB")
-                except (ImageCms.PyCMSError, OSError):
-                    pass
-            if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info:
-                im = im.convert("RGBA")
-                bg = Image.new("RGBA", im.size, "white")
-                im = Image.alpha_composite(bg, im)
-            a = np.asarray(im.convert("RGB"))
+        if a is None:  # a profile that is only a table, or CMYK, has no matrix
+            a = np.asarray(_plain_rgb(im, icc if prof is None and im.mode != "L" else None))
     return a, prof, orientation if isinstance(orientation, int) and 1 <= orientation <= 8 else 1
 
 
@@ -682,7 +667,6 @@ def _decode_image(path: str, level: str) -> np.ndarray:
     a, prof, orientation = _open_image(path)
     m, curves = prof or (color.SRGB_TO_XYZ, None)
     mat = (color.XYZ_TO_WORK @ m).astype(np.float32)
-    w, h = _level_size(a.shape[1], a.shape[0], level)
     n = 256 if a.dtype == np.uint8 else 65536
     if a.dtype != np.float32:
         x = np.linspace(0, 1, n)
@@ -694,16 +678,14 @@ def _decode_image(path: str, level: str) -> np.ndarray:
     def job(y: int) -> None:
         b = a[y:y + step]
         if a.dtype == np.float32:
-            v = b if curves is None else b  # float files are linear by convention
+            v = b  # float files are linear by convention
         elif same:
             v = luts[0][b]
         else:
             v = np.stack([luts[c][b[:, :, c]] for c in range(3)], axis=2)
         lin[y:y + step] = cv2.transform(np.ascontiguousarray(v), mat)
     list(_bands.map(job, range(0, a.shape[0], step)))
-    if (w, h) != (a.shape[1], a.shape[0]):
-        lin = cv2.resize(lin, (w, h), interpolation=cv2.INTER_AREA)
-    return _orient(lin.astype(np.float16), orientation)
+    return _orient(_fit(lin, LEVELS[level]).astype(np.float16), orientation)
 
 
 # ------------------------------------------------------------------ public: pixels
@@ -721,7 +703,7 @@ def linear(path, level: str) -> np.ndarray:
         return a
     with _foreground():
         if level == "small":
-            return _cache.get(f"{key}-small", lambda: _shrink(linear(path, "preview")), store=False)
+            return _cache.get(f"{key}-small", lambda: _fit(linear(path, "preview").astype(np.float32), LEVELS["small"]).astype(np.float16), store=False)
         if _is_raw(path):
             fn = _decode_preview if level == "preview" else _decode_full
             return _cache.get(f"{key}-{level}", lambda: fn(path, key))
@@ -748,61 +730,38 @@ def ready(path, level: str) -> bool:
     return False
 
 
-def _shrink(a: np.ndarray) -> np.ndarray:
-    w, h = _level_size(a.shape[1], a.shape[0], "small")
-    if (w, h) == (a.shape[1], a.shape[0]):
-        return a
-    return cv2.resize(a.astype(np.float32), (w, h), interpolation=cv2.INTER_AREA).astype(np.float16)
-
-
 # ------------------------------------------------------------------ public: metadata
+def _meta_of(path: str) -> fuji.Meta:
+    """load_meta, with Pillow's help for picture formats it doesn't read."""
+    m = fuji.load_meta(path)
+    if not _is_raw(path) and not (m.jpeg_size and m.ifd0):
+        with Image.open(path) as im:
+            m.jpeg_size = im.size
+            if not m.ifd0 and (b := im.info.get("exif")):
+                try:
+                    fuji._read_exif(m, b.removeprefix(b"Exif\0\0"), 0)
+                except Exception:
+                    pass
+                m.exif_block = None
+    return m
+
+
 def read_meta(path) -> dict:
     """Photo fields for import. Headers only, about a millisecond for a RAF."""
     path = str(path)
-    m = fuji.load_meta(path)
-    raw = _is_raw(path)
-    size = None
+    m, raw = _meta_of(path), _is_raw(path)
+    size, turn = m.jpeg_size, m.orientation
     if m.is_raf and (fr := _raf_frame(m)):
-        size = _oriented_size(fr[0][3], fr[0][2], m.orientation)
+        size = fr[0][3], fr[0][2]
     elif raw:
         with rawpy.imread(path) as r:
-            f = _libraw_frame(r)
-            size = _oriented_size(f[3], f[2], _FLIP.get(r.sizes.flip, 1))
+            f, o = _libraw_frame(r.sizes), r.other
+            size, turn = (f[3], f[2]), _FLIP.get(r.sizes.flip, 1)
             if not m.ifd0:
-                o = r.other
-                m.exif.update({k: v for k, v in ((0x8827, getattr(o, "iso_speed", None)), (0x829A, getattr(o, "shutter", None)),
-                                                 (0x829D, getattr(o, "aperture", None)), (0x920A, getattr(o, "focal_len", None))) if v})
-    else:
-        if m.jpeg_size and m.ifd0:
-            size = _oriented_size(*m.jpeg_size, m.orientation)
-        else:
-            with Image.open(path) as im:
-                if not m.ifd0:
-                    _exif_from_pillow(m, im)
-                size = _oriented_size(*im.size, m.orientation)
+                m.exif.update({k: v for k, n in ((0x8827, "iso_speed"), (0x829A, "shutter"), (0x829D, "aperture"), (0x920A, "focal_len"))
+                               if (v := getattr(o, n, None))})
+    size = _oriented_size(*size, turn)
     return {"width": size[0], "height": size[1], "isRaw": raw, **fuji.photo_fields(m)}
-
-
-def _exif_from_pillow(m: fuji.Meta, im: Image.Image) -> None:
-    b = im.info.get("exif")
-    if b:
-        b = b[6:] if b[:6] == b"Exif\0\0" else b
-        try:
-            fuji._read_exif(m, b, 0)
-        except Exception:
-            pass
-        m.exif_block = None
-
-
-def _meta_any(path: str) -> fuji.Meta:
-    m = fuji.load_meta(path)
-    if not m.ifd0 and not _is_raw(path):
-        try:
-            with Image.open(path) as im:
-                _exif_from_pillow(m, im)
-        except OSError:
-            pass
-    return m
 
 
 # ------------------------------------------------------------------ public: embedded JPEG
@@ -829,10 +788,7 @@ def _imdecode_scaled(b: bytes, long_edge: int | None, size: tuple[int, int] | No
                 flag = f
                 break
     a = cv2.imdecode(np.frombuffer(b, np.uint8), flag | cv2.IMREAD_IGNORE_ORIENTATION)
-    if a is not None and long_edge and max(a.shape[:2]) > long_edge:
-        k = long_edge / max(a.shape[:2])
-        a = cv2.resize(a, (max(1, round(a.shape[1] * k)), max(1, round(a.shape[0] * k))), interpolation=cv2.INTER_AREA)
-    return a
+    return None if a is None else _fit(a, long_edge)
 
 
 def _encode_jpeg(bgr: np.ndarray, quality: int = 90) -> bytes:
@@ -859,14 +815,12 @@ def embedded_jpeg(path, long_edge: int | None) -> bytes:
         m = fuji.load_meta(path)
         b = _camera_jpeg(path, m)
         if b:
-            jm = m
+            jm, o = m, m.orientation
             if not m.is_raf:
                 jm = fuji.Meta()
                 fuji._walk_jpeg(jm, b, 0, len(b))
-                # the preview inside a DNG/NEF/CR3 may lack its own orientation; the RAW file's then applies
-                o = jm.orientation if 0x0112 in jm.ifd0 else m.orientation
-            else:
-                o = m.orientation
+                if 0x0112 in jm.ifd0:  # the preview inside a DNG, NEF or CR3 may have its own
+                    o = jm.orientation
             adobe = _is_adobe_rgb(m, path)
             if o == 1 and not adobe and jm.jpeg_size and (not long_edge or max(jm.jpeg_size) <= long_edge):
                 return b
@@ -883,26 +837,14 @@ def embedded_jpeg(path, long_edge: int | None) -> bytes:
         if im.mode.startswith("I;16") or im.mode in ("I", "F"):
             return _quick_render(path, long_edge)
         im = ImageOps.exif_transpose(im)
-        if icc:
-            try:
-                im = ImageCms.profileToProfile(im, ImageCms.ImageCmsProfile(io.BytesIO(icc)),
-                                               ImageCms.createProfile("sRGB"), outputMode="RGB")
-            except (ImageCms.PyCMSError, OSError, ValueError):
-                pass
-        if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info:
-            im = im.convert("RGBA")
-            im = Image.alpha_composite(Image.new("RGBA", im.size, "white"), im)
         out = io.BytesIO()
-        im.convert("RGB").save(out, "JPEG", quality=90)
+        _plain_rgb(im, icc).save(out, "JPEG", quality=90)
         return out.getvalue()
 
 
 def _quick_render(path: str, long_edge: int | None) -> bytes:
     """Plain rendering for files without an embedded picture."""
-    a = linear(path, "small" if long_edge and long_edge <= 1024 else "preview").astype(np.float32)
-    if long_edge and max(a.shape[:2]) > long_edge:
-        k = long_edge / max(a.shape[:2])
-        a = cv2.resize(a, (round(a.shape[1] * k), round(a.shape[0] * k)), interpolation=cv2.INTER_AREA)
+    a = _fit(linear(path, "small" if long_edge and long_edge <= 1024 else "preview").astype(np.float32), long_edge)
     if _is_raw(path):
         y = a @ color.WORK_LUMA.astype(np.float32)
         g = 0.18 / max(float(np.exp(np.log(np.maximum(y, 1e-4)).mean())), 1e-3)
@@ -1015,18 +957,13 @@ def photo_info(path) -> dict:
             _cache.write_json(key + "-info2", i)
             return i
         cached = _cache.once(key + "-info2", work)
-    if len(_info_mem) > 5000:
-        _info_mem.clear()
-    _info_mem[key] = cached
+    _keep(_info_mem, key, cached)
     return {**cached, "exif": dict(cached["exif"])}
-
-
-_info_mem: dict[str, dict] = {}
 
 
 def _raw_info(path: str, key: str) -> dict:
     f = _facts(path, key)
-    m = _meta_any(path)
+    m = _meta_of(path)
     small = linear(path, "small").astype(np.float32)
     o, w, h = f["orientation"], f["width"], f["height"]
     lens = None
@@ -1064,7 +1001,7 @@ def _raw_info(path: str, key: str) -> dict:
 
 def _image_info(path: str) -> dict:
     meta = read_meta(path)
-    m = _meta_any(path)
+    m = _meta_of(path)
     a = linear(path, "small").astype(np.float32)
     temp, tint = color.d65_temp_tint()
     n = _auto_neutral(a)
@@ -1119,15 +1056,11 @@ def _prefetch_loop() -> None:
         time.sleep(0.02)
 
 
-def set_limits(memory_bytes: int | None = None, disk_bytes: int | None = None) -> None:
-    if memory_bytes is not None:
-        _cache.memory_limit = memory_bytes
-    if disk_bytes is not None:
-        _cache.disk_limit = disk_bytes
+def set_limits(disk_bytes: int) -> None:
+    _cache.disk_limit = disk_bytes
 
 
-def cache_stats() -> dict:
-    return _cache.stats()
+cache_stats = _cache.stats
 
 
 def clear_cache() -> None:

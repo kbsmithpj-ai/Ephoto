@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { FolderPlus, SearchX } from 'lucide-react'
-import { useLibrary } from '../state/library'
+import { useLib, useLibrary } from '../state/library'
 import { EMPTY_FILTER } from '../types/models'
 import { usePrefs } from '../shell/prefs'
 import { openImport } from '../shell/dialogs'
@@ -18,8 +18,8 @@ import { useHud } from './actions'
 import './library.css'
 
 function Nothing() {
-  const filter = useLibrary((s) => s.filter), source = useLibrary((s) => s.source), set = useLibrary((s) => s.setFilter)
-  if (filterCount(filter)) return <div className="empty"><SearchX size={28} strokeWidth={1.4} /><p>No photos match this filter.</p><Button onClick={() => set(EMPTY_FILTER)}>Clear filter</Button></div>
+  const { filter, source, setFilter } = useLib('filter', 'source', 'setFilter')
+  if (filterCount(filter)) return <div className="empty"><SearchX size={28} strokeWidth={1.4} /><p>No photos match this filter.</p><Button onClick={() => setFilter(EMPTY_FILTER)}>Clear filter</Button></div>
   const t = { all: 'No photos yet.', lastImport: 'Nothing imported yet.', picks: 'No picks yet. Press P on a photo to flag it.', rejects: 'No rejects. Press X on a photo to reject it.', edited: 'No edited photos yet. Press D on a photo to develop it.', folder: 'No photos in this folder any more.', collection: 'This collection is empty. Drag photos onto it from the grid.' }[source.kind]
   return <div className="empty"><p>{t}</p>{(source.kind === 'all' || source.kind === 'lastImport') && <Button variant="primary" icon={<FolderPlus size={15} />} onClick={openImport}>Import photos</Button>}</div>
 }

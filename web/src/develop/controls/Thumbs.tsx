@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { renderPool } from '../../services/renderPool'
 import { useDevelop } from '../../state/develop'
 import type { EditParams } from '../../types/edits'
+import { cx } from '../../ui/kit'
 import { dev } from '../actions'
 
 type Job = { key: string; make: (e: EditParams) => EditParams; done: (b: ImageBitmap) => void }
@@ -63,10 +64,9 @@ export function EditThumb({ id, make, aspect = 1.5 }: { id: string; make: (e: Ed
       c.getContext('2d')!.drawImage(b, (w - b.width * k) / 2, Math.min(0, (h - b.height * k) * 0.35), b.width * k, b.height * k)
       setDrawn(base.photo)
     }
-    const hit = cache.get(id)
-    if (hit) draw(hit)
-    else { const job: Job = { key: id, make: (e) => mk.current(e), done: draw }; queue.push(job); void pump(); return () => { live = false; queue = queue.filter((j) => j !== job) } }
-    return () => { live = false }
+    const hit = cache.get(id), job: Job = { key: id, make: (e) => mk.current(e), done: draw }
+    if (hit) draw(hit); else { queue.push(job); void pump() }
+    return () => { live = false; queue = queue.filter((j) => j !== job) }
   }, [id, seen, rev, aspect])
-  return <canvas ref={cv} className={ready ? 'dv-thumb ready' : 'dv-thumb'} style={{ aspectRatio: String(aspect) }} />
+  return <canvas ref={cv} className={cx('dv-thumb', ready && 'ready')} style={{ aspectRatio: String(aspect) }} />
 }

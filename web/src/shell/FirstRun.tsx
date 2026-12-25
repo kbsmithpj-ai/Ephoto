@@ -30,7 +30,7 @@ export function FirstRun() {
   const go = async (f: Found) => {
     setBusy(true)
     const card = f.place.kind === 'camera'
-    try { await startImport({ paths: [f.place.path], recursive: true, mode: card ? 'copy' : 'add', dest: card ? f.dest : undefined, copyright }) } catch (e) { toast.error('The import didn’t start', (e as Error).message) }
+    try { await startImport({ paths: [f.place.path], recursive: true, mode: card ? 'copy' : 'add', dest: card ? f.dest : undefined, copyright }) } catch (e) { toast.error('The import didn’t start', e) }
     setBusy(false)
   }
   const f = found?.[0], rest = found?.slice(1) ?? []

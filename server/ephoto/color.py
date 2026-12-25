@@ -8,7 +8,7 @@ import math
 
 import numpy as np
 
-D65_XY = (0.3127, 0.3290)
+D65 = (0.3127 / 0.3290, 1.0, 0.3583 / 0.3290)  # XYZ, Y = 1
 
 WORK_TO_XYZ = np.array([
     [0.6369580483012914, 0.14461690358620832, 0.1688809751641721],
@@ -44,7 +44,6 @@ BRADFORD = np.array([
 TEMP_MIN, TEMP_MAX = 2000.0, 50000.0
 TINT_SCALE = 3000.0
 TINT_MAX = 150.0
-CAM_FLOOR = 0.02
 
 # Krystek (1985) rational fit of the Planckian locus in CIE 1960 u,v
 _UN = (0.860117757, 1.54118254e-4, 1.28641212e-7)
@@ -68,18 +67,6 @@ def locus(t: float) -> tuple[float, float, float, float]:
     return u, v, du, dv
 
 
-def temp_tint_to_xyz(temp: float, tint: float) -> np.ndarray:
-    """XYZ (Y = 1) of the illuminant described by temp (K) and tint."""
-    t = min(max(float(temp), TEMP_MIN), TEMP_MAX)
-    u, v, du, dv = locus(t)
-    ln = math.hypot(du, dv)
-    duv = float(tint) / TINT_SCALE
-    u += duv * dv / ln
-    v -= duv * du / ln
-    # x = 3u/(2u-8v+4), y = 2v/(2u-8v+4)  =>  X/Y = x/y, Z/Y = (1-x-y)/y
-    return np.array([1.5 * u / v, 1.0, (2.0 - 0.5 * u - 5.0 * v) / v])
-
-
 def xyz_to_temp_tint(xyz) -> tuple[float, float]:
     x, y, z = (float(a) for a in xyz)
     s = x + 15.0 * y + 3.0 * z
@@ -90,41 +77,22 @@ def xyz_to_temp_tint(xyz) -> tuple[float, float]:
         return (u - lu) * du + (v - lv) * dv
 
     lo, hi = 1e6 / TEMP_MAX, 1e6 / TEMP_MIN
-    n = 48
-    best, bi = 1e9, 0
-    ms = [lo + (hi - lo) * i / n for i in range(n + 1)]
-    for i, m in enumerate(ms):
-        lu, lv, _, _ = locus(1e6 / m)
-        d = (u - lu) ** 2 + (v - lv) ** 2
-        if d < best:
-            best, bi = d, i
-    a, b = ms[max(bi - 1, 0)], ms[min(bi + 1, n)]
-    # g < 0: the nearest temperature is lower than T(m), i.e. a larger mired
-    if g(a) >= 0:
-        m = a
-    elif g(b) <= 0:
-        m = b
-    else:
-        for _ in range(50):
-            m = 0.5 * (a + b)
-            if g(m) < 0:
-                a = m
-            else:
-                b = m
+    ms = np.linspace(lo, hi, 49)
+    lu, lv, _, _ = locus(1e6 / ms)
+    nearest = int(np.argmin((u - lu) ** 2 + (v - lv) ** 2))
+    a, b = float(ms[max(nearest - 1, 0)]), float(ms[min(nearest + 1, 48)])
+    for _ in range(50):  # g < 0: the nearest temperature is lower than T(m), i.e. a larger mired
         m = 0.5 * (a + b)
+        if g(m) < 0:
+            a = m
+        else:
+            b = m
     t = 1e6 / m
     lu, lv, du, dv = locus(t)
     ln = math.hypot(du, dv)
     duv = ((u - lu) * dv - (v - lv) * du) / ln
     tint = min(max(duv * TINT_SCALE, -TINT_MAX), TINT_MAX)
     return t, tint
-
-
-def temp_tint_to_mul(temp: float, tint: float, xyz_to_cam) -> np.ndarray:
-    """Camera multipliers (green = 1) that make the illuminant neutral."""
-    cam = np.asarray(xyz_to_cam, float).reshape(3, 3) @ temp_tint_to_xyz(temp, tint)
-    cam = np.maximum(cam, CAM_FLOOR * cam[1])
-    return cam[1] / cam
 
 
 def mul_to_temp_tint(mul, xyz_to_cam) -> tuple[float, float]:
@@ -146,8 +114,7 @@ def bradford(src_xyz, dst_xyz) -> np.ndarray:
 
 
 def d65_temp_tint() -> tuple[float, float]:
-    x, y = D65_XY
-    return xyz_to_temp_tint((x / y, 1.0, (1 - x - y) / y))
+    return xyz_to_temp_tint(D65)
 
 
 # ---------------------------------------------------------------- transfer curves
