@@ -707,6 +707,9 @@ def _decode_image(path: str, level: str) -> np.ndarray:
 
 
 # ------------------------------------------------------------------ public: pixels
+_warming: set[tuple[str, str]] = set()
+
+
 def linear(path, level: str) -> np.ndarray:
     """HxWx3 float16, linear Rec.2020, oriented, read-only and shared. Safe to call from any thread."""
     if level not in LEVELS:
@@ -723,6 +726,26 @@ def linear(path, level: str) -> np.ndarray:
             fn = _decode_preview if level == "preview" else _decode_full
             return _cache.get(f"{key}-{level}", lambda: fn(path, key))
         return _cache.get(f"{key}-{level}", lambda: _decode_image(path, level), store=level != "full")
+
+
+def ready(path, level: str) -> bool:
+    """Whether linear() would answer without decoding. Starts the decode in the background when it would not."""
+    path = str(path)
+    key = _key(path)
+    if _cache.has(f"{key}-{level}"):
+        return True
+
+    def work() -> None:
+        try:
+            linear(path, level)
+        except Exception as e:  # shown when someone waits for it
+            log.info("decoding %s ahead of time failed: %s", path, e)
+        finally:
+            _warming.discard((key, level))
+    if (key, level) not in _warming:
+        _warming.add((key, level))
+        threading.Thread(target=work, name="warm", daemon=True).start()
+    return False
 
 
 def _shrink(a: np.ndarray) -> np.ndarray:

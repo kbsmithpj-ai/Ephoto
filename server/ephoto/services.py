@@ -119,7 +119,13 @@ class Services:
         return p, p["path"], self.catalog.content_key(photo_id)
 
     def get_linear(self, path: str) -> Callable[[str], Any]:
-        return lambda level: self.backends.raw.linear(path, level)
+        """The decoder for one photo. .ready(level) says whether it answers at once, so that retouching can start on the preview."""
+        def load(level: str) -> Any:
+            return self.backends.raw.linear(path, level)
+        ready = getattr(self.backends.raw, "ready", None)
+        if ready:
+            load.ready = lambda level: ready(path, level)
+        return load
 
     def attempt(self, photo: dict, what: str, fn: Callable[..., Any], *args: Any) -> Any:
         """Runs imaging code; anything it throws becomes a sentence naming the photo."""

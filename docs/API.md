@@ -48,3 +48,4 @@ class JobManager: start(kind, title, total, fn(job)) -> Job; cancel(id); list()
 class EventBus: publish(dict)
 ```
 `key` = stable content key of the file (path + size + mtime hash) for caching.
+`get_linear.ready(level)` (optional) = whether that level answers at once; `heal` works on the preview until the full decode, started by the question, is there.
