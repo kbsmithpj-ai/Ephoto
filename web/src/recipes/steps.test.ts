@@ -77,7 +77,7 @@ describe('settings and base', () => {
 
 describe('blemishes', () => {
   const photo = { width: 6000, height: 4000 }
-  const spot = (x: number, y: number, r = 0.004, score = 0.8) => ({ x, y, r, score, kind: 'skin' as const })
+  const spot = (x: number, y: number, r = 0.004, score = 0.8) => ({ x, y, r, score, minSensitivity: 0, kind: 'skin' as const })
   it('adds automatic heals once, also on a second run', () => {
     const a = addSpots(defaultEdit(), [spot(0.2, 0.2), spot(0.6, 0.5), spot(0.6005, 0.5)], photo)
     expect(a.heals).toHaveLength(2)

@@ -65,13 +65,13 @@ function Finder() {
       {b.busy ? <div className="dv-busy"><Progress value={null} label="Searching" /><div className="dv-row"><span className="dv-lab">Looking for {SCOPE}…</span><Button size="sm" onClick={cancelFind}>Stop</Button></div></div>
         : b.spots ? <>
           <Slider label="Sensitivity" value={b.sensitivity} min={0} max={100} defaultValue={50} onChange={(sensitivity) => ui().patch('blemish', { sensitivity })} />
-          <p className="dv-hint">{b.more && (b.sensitivity > 50 || !b.spots.length) ? 'Looking for fainter spots…' : b.spots.length === 0 ? `No ${SCOPE} found${b.region ? ' in this area' : ''}. Click anything you still want gone.` : shown === 0 ? 'Raise the sensitivity to see fainter spots.' : 'Click a circle to skip it. Move the slider to find more or fewer.'}</p>
+          <p className="dv-hint">{b.spots.length === 0 ? `No ${SCOPE} found${b.region ? ' in this area' : ''}. Click anything you still want gone.` : shown === 0 ? 'Raise the sensitivity to see fainter spots.' : 'Click a circle to skip it. Move the slider to find more or fewer.'}</p>
           {b.spots.length > 0 && <Button variant="primary" disabled={!n} onClick={eraseFound}>{n ? `Erase ${n} ${n === 1 ? 'spot' : 'spots'}` : 'Erase spots'}</Button>}
         </> : <Button variant="primary" icon={<ScanSearch size={15} />} onClick={() => void findBlemishes()}>Find {SCOPE}</Button>}
       {b.error && <p className="dv-error">{b.error}</p>}
       <div className="dv-row">
         <Button size="sm" variant="ghost" className={b.drawing ? 'on' : ''} aria-pressed={b.drawing} onClick={() => ui().patch('blemish', { drawing: !b.drawing })}>{b.drawing ? 'Drag a box on the photo' : b.region ? 'Draw a new area' : 'Search only an area'}</Button>
-        {b.region && !b.drawing && <Button size="sm" variant="ghost" icon={<X size={13} />} onClick={() => ui().patch('blemish', { region: null, spots: null, more: false })}>Whole photo</Button>}
+        {b.region && !b.drawing && <Button size="sm" variant="ghost" icon={<X size={13} />} onClick={() => ui().patch('blemish', { region: null, spots: null })}>Whole photo</Button>}
       </div>
     </div>
   )

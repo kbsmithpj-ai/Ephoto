@@ -1,9 +1,9 @@
-# Runs the shipped app end to end on X-T3 RAFs, in Chrome, Safari's engine and Firefox on a Mac, and Edge on Windows.
+# Runs the shipped app end to end on X-T3 RAFs, in Chrome, Safari's engine and Firefox on a Mac, and Chrome on Windows.
 name: Browsers
 on:
   workflow_dispatch:
   push:
-    paths: ['server/ephoto/static/**', 'web/e2e/**', '.github/workflows/browsers.yml']
+    paths: ['server/**', 'requirements.txt', 'web/e2e/**', '.github/workflows/browsers.yml']
 permissions:
   contents: read
 concurrency: { group: browsers, cancel-in-progress: true }

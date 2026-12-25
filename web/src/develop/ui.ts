@@ -12,14 +12,10 @@ export const CROP_OVERLAYS: CropOverlay[] = ['thirds', 'golden', 'spiral', 'diag
 /** Drag on the photo to change whatever colour or tone is under the pointer. */
 export type Targeted = { kind: 'hue' | 'sat' | 'lum' | 'bw' | 'curve' } | null
 
-/** `at`: the lowest sensitivity at which the spot is offered */
-export type FoundSpot = BlemishCandidate & { at: number }
 export interface BlemishState {
   scope: 'skin' | 'dust' | 'all'
   sensitivity: number
-  spots: FoundSpot[] | null
-  /** the fainter spots, for sensitivities above 50, are still on their way */
-  more: boolean
+  spots: BlemishCandidate[] | null
   excluded: Set<number>
   /** source space */
   region: { x: number; y: number; w: number; h: number } | null
@@ -79,7 +75,7 @@ const KEY = 'ephoto.develop'
 const KEEP = ['left', 'right', 'film', 'leftTab', 'solo', 'sections', 'heal', 'brush', 'cropOverlay', 'spotThreshold', 'lastZoom'] as const
 const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}') } catch { return {} } })()
 
-export const emptyBlemish = (): BlemishState => ({ scope: 'skin', sensitivity: 50, spots: null, more: false, excluded: new Set(), region: null, drawing: false, busy: false, error: null })
+export const emptyBlemish = (): BlemishState => ({ scope: 'skin', sensitivity: 50, spots: null, excluded: new Set(), region: null, drawing: false, busy: false, error: null })
 
 export const useUi = create<UiState>((set) => ({
   left: true, right: true, film: true, leftTab: 'presets', solo: false,

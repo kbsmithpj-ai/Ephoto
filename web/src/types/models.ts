@@ -72,7 +72,7 @@ export interface PixelSource { level: PixelLevel; width: number; height: number;
 export interface HealPatch { opId: string; x: number; y: number; w: number; h: number; data: Uint16Array }
 export interface HealResult { level: PixelLevel; patches: HealPatch[]; /** sources the server chose */ sources: Record<string, { dx: number; dy: number } | null> }
 
-export interface BlemishCandidate { x: number; y: number; r: number; score: number /*0..1*/; kind: 'skin' | 'dust' | 'spot' }
+export interface BlemishCandidate { x: number; y: number; r: number; score: number /*0..1*/; minSensitivity: number /*0..100, shown from this setting on*/; kind: 'skin' | 'dust' | 'spot' }
 
 export interface AiMask { width: number; height: number; data: Uint8Array /* alpha, source space */; kind: string; confidence: number }
 

@@ -5,7 +5,7 @@
  */
 import { createRequire } from 'node:module'
 import { spawn } from 'node:child_process'
-import { copyFileSync, createReadStream, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -61,6 +61,8 @@ try {
     return page.evaluate(async (b) => { const i = new Image(); i.src = 'data:image/png;base64,' + b; await i.decode(); const c = document.createElement('canvas'); c.width = 48; c.height = 32; const x = c.getContext('2d'); x.drawImage(i, 0, 0, 48, 32); return [...x.getImageData(0, 0, 48, 32).data].filter((_, k) => k % 4 !== 3) }, png)
   }
   const diff = (a, b) => a.reduce((s, v, i) => s + Math.abs(v - b[i]), 0) / a.length
+  /** percentiles of the grey values of an encoded picture, 0..255 */
+  const greys = (buf) => page.evaluate(async (b) => { const i = new Image(); i.src = 'data:image/jpeg;base64,' + b; await i.decode(); const c = document.createElement('canvas'); c.width = 300; c.height = 200; const x = c.getContext('2d'); x.drawImage(i, 0, 0, 300, 200); const d = x.getImageData(0, 0, 300, 200).data, g = []; for (let k = 0; k < d.length; k += 4) g.push(0.3 * d[k] + 0.6 * d[k + 1] + 0.1 * d[k + 2]); g.sort((p, q) => p - q); return [0.05, 0.25, 0.5, 0.75, 0.95].map((q) => Math.round(g[Math.floor(q * g.length)])) }, Buffer.from(buf).toString('base64'))
   const mean = (a) => a.reduce((s, v) => s + v, 0) / a.length
   const photos = () => j('/api/photos')
   let id
@@ -79,6 +81,7 @@ try {
   })
   const all = await photos(), xt3 = all.filter((p) => /X-T3/i.test(p.camera ?? '')), first = xt3[0] ?? all.find((p) => p.isRaw)
   id = first.id
+  const camera = Buffer.from(await (await fetch(`${base}/api/photos/${id}/thumb?size=1600`)).arrayBuffer()) // the camera's own JPEG while the photo is unedited
   await check('opens an X-T3 RAF in Develop', async () => {
     await page.getByRole('button', { name: new RegExp(first.fileName.replace(/\W/g, '.')) }).first().or(page.locator(`[aria-label^="${first.fileName}"]`).first()).first().click()
     const t = Date.now(); await page.keyboard.press('d'); await settled(); await shot('03-develop'); return `${Date.now() - t} ms to first picture, ${first.camera}`
@@ -93,7 +96,7 @@ try {
     await page.evaluate(() => { window.__f = []; let l = performance.now(); const t = (n) => { window.__f.push(n - l); l = n; if (window.__f) window.__r = requestAnimationFrame(t) }; requestAnimationFrame(t) })
     await page.mouse.move(b.x + b.width * 0.55, b.y + b.height / 2); await page.mouse.down()
     for (let i = 0; i < 60; i++) { await page.mouse.move(b.x + b.width * (0.5 + 0.2 * Math.sin(i / 6)), b.y + b.height / 2); await sleep(12) }
-    await page.mouse.up(); const f = (await page.evaluate(() => { cancelAnimationFrame(window.__r); return window.__f })).slice(3).sort((x, y) => x - y)
+    await page.mouse.up(); await sleep(300); await page.keyboard.press('Control+z'); const f = (await page.evaluate(() => { cancelAnimationFrame(window.__r); return window.__f })).slice(3).sort((x, y) => x - y)
     return `median frame ${f[f.length >> 1].toFixed(1)} ms, slowest 5% ${f[Math.floor(f.length * 0.95)].toFixed(1)} ms, ${gpu}`
   })
   await check('undo returns the original picture', async () => { for (let i = 0; i < 12; i++) await page.keyboard.press('Control+z'); await sleep(500); const e = await saved(); assert(!e, 'edit still stored') })
@@ -128,6 +131,12 @@ try {
   })
   await check('heal survives perspective correction', async () => { await tool('Edit'); await slider('Vertical', 3); await sleep(1200); await shot('07-heal-perspective'); assert((await saved()).heals.length === 1 && (await saved()).transform.vertical, 'lost'); await resetAll() })
   await check('erase object fills a brushed area', async () => { await tool('Heal'); await page.getByRole('radio', { name: 'Erase object' }).click(); const a = await look(); await drag([0.55, 0.3], [0.68, 0.32]); await until('fill', async () => (await saved())?.heals.length === 1); await sleep(6000); const b = await look(); await shot('08-erase'); assert(diff(a, b) > 0.05, 'no change'); await resetAll() })
+  await check('finds blemishes, filters by sensitivity, erases them', async () => {
+    await tool('Heal'); const t = Date.now(); await page.getByRole('radio', { name: 'All', exact: true }).click(); await page.locator('.dv').getByRole('button', { name: /^Find / }).first().click()
+    const s = page.getByRole('slider', { name: 'Sensitivity', exact: true }); await s.waitFor({ timeout: 60000 }); const ms = Date.now() - t; await s.focus(); await page.keyboard.press('End'); await sleep(400); await shot('08b-found')
+    const go = page.locator('.dv').getByRole('button', { name: /^Erase \d+/ }).first(); assert(await go.count(), 'nothing found at full sensitivity'); const label = await go.innerText(); await go.click()
+    const e = await until('heals', async () => { const x = await saved(); return x?.heals.length && x }); assert(e.heals.every((h) => h.origin === 'auto') && e.heals.length === Number(label.match(/\d+/)[0]), `${label} made ${e.heals.length}`); await sleep(3000); await shot('08c-erased'); await resetAll(); return `${label}, search ${ms} ms`
+  })
   await check('crop to 1:1 and straighten', async () => { await tool('Crop'); await page.getByLabel('Aspect ratio', { exact: true }).selectOption('1:1'); await sleep(300); await shot('09-crop'); await page.keyboard.press('Enter'); await sleep(600); const e = await saved(), c = e?.crop; assert(c, 'no crop'); const a = (c.w * first.width) / (c.h * first.height); assert(Math.abs(a - 1) < 0.01, 'aspect ' + a); await shot('10-cropped'); await resetAll() })
   for (const kind of ['Sky', 'Subject', 'Luminance']) await check(`${kind.toLowerCase()} mask`, async () => { await tool('Mask'); await page.locator('.dv-kinds button').filter({ hasText: kind }).first().click(); await until('mask', async () => (await saved())?.masks.length === 1); await sleep(2500); await shot('11-mask-' + kind.toLowerCase()); const a = await look(); await slider('Exposure', 10); await sleep(700); const b = await look(); await shot(`12-mask-${kind.toLowerCase()}-applied`); const d = diff(a, b); await resetAll(); return 'change ' + d.toFixed(2) })
   for (const [kind, from, to] of [['Linear', [0.5, 0.1], [0.5, 0.6]], ['Radial', [0.5, 0.5], [0.7, 0.7]], ['Brush', [0.3, 0.4], [0.7, 0.6]]]) await check(`${kind.toLowerCase()} mask drawn on the photo`, async () => {
@@ -154,9 +163,12 @@ try {
     await until('recipe', async () => Object.values(await get()).every(mono), 90000); const ms = Date.now() - t; const undo = page.getByRole('button', { name: 'Undo', exact: true }).last(); await undo.waitFor({ timeout: 20000 }); await shot('17-recipe-done'); await undo.click()
     await until('undo', async () => Object.values(await get()).every((e) => !mono(e) && e?.basic.contrast > 0), 30000); return `${all.length} photos in ${ms} ms`
   })
-  await check('exports a full-size JPEG', async () => {
+  await check('exports a full-size JPEG as bright as the one from the camera', async () => {
+    await j(`/api/photos/${id}/edit`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: base }, body: '{"edit":null}' }); await page.goto(base); await page.waitForSelector('.cell img', { timeout: 30000 })
     await page.keyboard.press('g'); await sleep(500); await page.locator(`[aria-label^="${first.fileName}"]`).first().click(); await page.keyboard.press('Control+Shift+e'); await page.waitForSelector('dialog[open]'); await page.locator('dialog[open]').getByText('Full-size JPEG').first().click().catch(() => {}); await sleep(200); await shot('18-export'); await page.locator('dialog[open] footer .btn-primary').click()
-    const dir = path.join(pics, 'Exports'), t = Date.now(); const f = await until('file', async () => existsSync(dir) && readdirSync(dir).find((x) => /\.jpe?g$/i.test(x) && statSync(path.join(dir, x)).size > 1e6), 150000); return `${f} ${(statSync(path.join(dir, f)).size / 1e6).toFixed(1)} MB in ${Date.now() - t} ms`
+    const dir = path.join(pics, 'Exports'), t = Date.now(); const f = await until('file', async () => existsSync(dir) && readdirSync(dir).find((x) => /\.jpe?g$/i.test(x) && statSync(path.join(dir, x)).size > 1e6), 150000), ms = Date.now() - t
+    const a = await greys(camera), b = await greys(readFileSync(path.join(dir, f))); assert(Math.abs(a[2] - b[2]) < 14 && Math.abs(a[4] - b[4]) < 24, `greys: camera ${a}, export ${b}`)
+    return `camera ${a}, export ${b}; ${(statSync(path.join(dir, f)).size / 1e6).toFixed(1)} MB in ${ms} ms`
   })
   await check('originals are byte-for-byte unchanged', async () => { const now = await Promise.all(originals.map(sha)); assert(now.every((h, i) => h === before[i]), 'an original changed!') })
   await check('no page errors', async () => { assert(!errors.length, [...new Set(errors)].join(' | ')) })
