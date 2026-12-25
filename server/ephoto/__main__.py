@@ -120,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="ephoto", description="Ephoto: a private RAW photo editor that runs on this computer.")
     ap.add_argument("--port", type=int, default=8720, help="network port to try first (default 8720)")
     ap.add_argument("--no-browser", action="store_true", help="don’t open a window")
+    ap.add_argument("--stop-with-stdin", action="store_true", help="stop when standard input closes: ties Ephoto to the app that started it")
     ap.add_argument("--dev", action="store_true", help="also accept requests from the Vite dev server")
     ap.add_argument("--home", help="data folder (default ~/Ephoto, or EPHOTO_HOME)")
     ap.add_argument("--version", action="version", version=__version__)
@@ -186,7 +187,14 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             logging.getLogger("ephoto").exception("could not load the imaging libraries")
 
+    def follow_stdin() -> None:
+        while os.read(0, 4096):
+            pass
+        server.handle_exit(signal.SIGTERM, None)
+
     threading.Thread(target=ready, daemon=True).start()
+    if args.stop_with_stdin:
+        threading.Thread(target=follow_stdin, daemon=True).start()
     if hasattr(signal, "SIGHUP"):  # the terminal window was closed
         signal.signal(signal.SIGHUP, server.handle_exit)
     try:

@@ -1,0 +1,50 @@
+#!/bin/bash
+# Installs dist/Ephoto-mac.zip the way a person does, opens it, lets it draw a RAF in its own window, quits it, and opens it again.
+# Runs on GitHub's Macs (mac-app.yml). It uses the real ~/Ephoto library, so don't run it on a Mac you edit photos on.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+site=http://127.0.0.1:8720 pics="$HOME/Pictures/ephoto-test"
+say() { echo "::notice::$*"; }
+wait_for() { local what="$1" n="$2"; shift 2; for _ in $(seq "$n"); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done; echo "::error::Gave up waiting: $what"; return 1; }
+up() { curl -fs "$site/api/ping"; }
+down() { ! up && ! pgrep -xq Ephoto; }
+ask() { curl -fs "$site/api/$1" | python3 -c "import json,sys; d=json.load(sys.stdin); $2"; }
+photos() { ask photos 'd=d if isinstance(d, list) else d["photos"]; print(*[p["id"] for p in d])'; }
+seen() { [ "$(photos | wc -w)" -eq 2 ]; }
+mono() { [ "$(for i in $(photos); do ask "photos/$i/edit" 'e=d.get("edit") or d; print((e.get("bw") or {}).get("enabled", False))'; done | grep -c True)" -eq "$1" ]; }
+drawn() { [ -n "$(find "$HOME/Ephoto/thumbs" -type f)" ]; }
+key() { osascript -e 'tell application "Ephoto" to activate' -e "tell application \"System Events\" to $1"; sleep 1; }
+
+codesign --verify --deep --strict dist/Ephoto.app
+lipo -info dist/Ephoto.app/Contents/MacOS/Ephoto
+SECONDS=0
+EPHOTO_ZIP="file://$PWD/dist/Ephoto-mac.zip" bash dist/install.sh
+wait_for "the first start" 400 up
+say "first start, with setup: $SECONDS s"
+mkdir -p "$pics" && cp samples/*.RAF "$pics/"
+shasum "$pics"/* > before.txt
+curl -fsS -X POST "$site/api/import" -H 'content-type: application/json' -H "origin: $site" -d "{\"paths\":[\"$pics\"],\"mode\":\"add\"}"
+wait_for "both photos in the library" 60 seen
+sleep 2
+key 'key code 124' # right arrow: the first photo
+key 'keystroke "d"' # Develop
+sleep 10
+screencapture -x develop.png || true
+key 'keystroke "v"' # black and white
+wait_for "the edit to be saved" 10 mono 1
+wait_for "the app's own window to draw the edited photo" 30 drawn
+say "opened, edited and drew a RAF in the app's own window"
+screencapture -x mono.png || true
+osascript -e 'tell application "Ephoto" to activate' -e 'tell application "System Events" to keystroke "v"' -e 'tell application "Ephoto" to quit'
+wait_for "Ephoto and its server to stop" 20 down
+SECONDS=0
+open -a Ephoto
+wait_for "the second start" 60 up
+say "second start: $SECONDS s"
+wait_for "the library to come back" 10 seen
+wait_for "the change made just before quitting" 1 mono 0
+pkill -KILL -x Ephoto
+wait_for "the server to stop after a crash" 20 down
+shasum -c before.txt
+codesign --verify --deep --strict /Applications/Ephoto.app
+say "all checks passed"
