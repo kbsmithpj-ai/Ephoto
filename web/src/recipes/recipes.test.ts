@@ -133,6 +133,45 @@ describe('runRecipe', () => {
     await run.undo()
     expect(useDevelop.getState().edit.basic).toMatchObject({ clarity: 7, contrast: 0 })
   })
+  it('undo leaves alone what was changed afterwards', async () => {
+    const run = runRecipe(recipe([{ type: 'meta', rating: 3, label: 'green', addKeywords: ['client'] }, { type: 'settings', sections: ['basic'], edit: { basic: { contrast: 30 } } }]), ['a', 'b'], () => {})
+    await run.promise
+    h.store.edits.a = mergeEdit(h.store.edits.a, { basic: { exposure: 1 } })
+    useLibrary.getState().upsert([(h.store.photos.a = { ...h.store.photos.a, rating: 5, keywords: ['trip', 'client', 'hero'] })])
+    expect(await run.undo()).toBe(1)
+    expect(h.store.edits.a.basic).toMatchObject({ contrast: 30, exposure: 1 }); expect(h.store.edits.b).toBeNull()
+    expect(useLibrary.getState().photos.get('a')).toMatchObject({ rating: 5, label: null, keywords: ['trip', 'hero'] })
+    expect(useLibrary.getState().photos.get('b')).toMatchObject({ rating: 0, label: null, keywords: ['trip'] })
+  })
+  it('undo still works after viewing a photo filled in its heal sources', async () => {
+    const run = runRecipe(recipe([{ type: 'blemish', scope: 'skin', sensitivity: 50 }]), ['a'], () => {})
+    await run.promise
+    h.store.edits.a.heals[0].source = { dx: 0.1, dy: 0 }
+    expect(await run.undo()).toBe(0); expect(h.store.edits.a).toBeNull()
+  })
+  it('never overwrites a photo edited while it runs', async () => {
+    let edited = false
+    const analyze = h.api.analyze
+    h.api.analyze = vi.fn(async (id: string) => { const a = await analyze(id); if (id === 'b' && !edited) { edited = true; h.store.edits.b = mergeEdit(defaultEdit(), { basic: { contrast: 33 } }) } return a })
+    const run = runRecipe(recipe([{ type: 'meta', rating: 4 }, { type: 'autoTone', strength: 100 }]), ['a', 'b'], () => {}), p = await run.promise
+    expect(p.errors).toMatchObject([{ id: 'b', message: expect.stringContaining('your version was kept') }]); expect(p.done).toBe(2)
+    expect(h.store.edits.b.basic).toMatchObject({ contrast: 33, exposure: 0 }); expect(h.store.photos.b.rating).toBe(0); expect(h.store.photos.a.rating).toBe(4)
+    await run.undo(); expect(h.store.edits.b.basic.contrast).toBe(33)
+  })
+  it('a cancelled recipe rates only the photos it finished', async () => {
+    const ids = Array.from({ length: 30 }, (_, i) => 'p' + i)
+    for (const id of ids) h.store.photos[id] = photo(id)
+    useLibrary.setState({ photos: new Map(Object.entries(h.store.photos)) })
+    const run = runRecipe(recipe([{ type: 'meta', rating: 4 }, { type: 'autoTone', strength: 100 }]), ids, () => {})
+    await wait(12); run.cancel()
+    const p = await run.promise, rated = ids.filter((id) => h.store.photos[id].rating === 4)
+    expect(p.done).toBeLessThan(30); expect(rated.sort()).toEqual(Object.keys(h.store.edits).sort())
+  })
+  it('works with ratings alone, and exports carry a run id', async () => {
+    const p = await runRecipe(recipe([{ type: 'meta', rating: 4 }, { type: 'export', settings: DEFAULT_EXPORT }]), ['a', 'b'], () => {}).promise
+    expect(p).toMatchObject({ done: 2, errors: [] }); expect(h.store.photos.b.rating).toBe(4); expect(h.api.putEdits).not.toHaveBeenCalled()
+    const runs = h.exp.mock.calls.map((c) => c[2].run); expect(runs[0]).toBeTruthy(); expect(new Set(runs).size).toBe(1)
+  })
   it('refuses to start with a deleted preset', async () => {
     await expect(runRecipe(recipe([{ type: 'preset', presetId: 'gone', amount: 100 }]), ['a'], () => {}).promise).rejects.toThrow(/deleted/)
     expect(h.api.putEdits).not.toHaveBeenCalled()
@@ -152,6 +191,13 @@ describe('syncEdits', () => {
     expect(h.store.edits.a.basic.contrast).toBe(10); expect(h.store.edits.a.look.id).toBe('auto'); expect(h.store.edits.a.heals).toEqual([])
     expect(Object.keys(h.api.putEdits.mock.calls[0][0])).toEqual(['a'])
     await r.undo(); expect(h.store.edits.a).toBeNull(); expect(h.store.edits.b.effects.fade).toBe(5)
+  })
+  it('refits a crop to an upright photo', async () => {
+    useLibrary.getState().upsert([photo('b', { width: 4160, height: 6240 })])
+    const from = mergeEdit(defaultEdit(), { crop: { cx: 0.5, cy: 0.5, w: 4160 / 6240, h: 1, angle: 0, aspect: 1 } })
+    await syncEdits(['a', 'b'], from, ['crop'], { width: 6240, height: 4160 })
+    expect(h.store.edits.a.crop).toEqual(from.crop)
+    const c = h.store.edits.b.crop; expect((c.w * 4160) / (c.h * 6240)).toBeCloseTo(1); expect(c.w).toBeCloseTo(1)
   })
 })
 

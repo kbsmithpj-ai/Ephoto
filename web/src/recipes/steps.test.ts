@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { defaultEdit, mergeEdit, type CropRect } from '../types/edits'
-import { addSpots, applyAutoTone, applySettings, cropTo, freshBase, insidePhoto, matchDeltas, straighten, turnedSize, type Size } from './steps'
+import { addSpots, applyAutoTone, applySettings, cropTo, fitCrop, freshBase, insidePhoto, matchDeltas, straighten, turnedSize, type Size } from './steps'
 
 const P: Size = { w: 6000, h: 4000 }
 const corners = (c: CropRect, p: Size) => {
@@ -17,6 +17,10 @@ describe('straighten', () => {
       expect((c.w * p.w) / (c.h * p.h)).toBeCloseTo(p.w / p.h)
       expect(onPhoto({ ...c, w: c.w * 1.01, h: c.h * 1.01 }, p)).toBe(false)
     }
+  })
+  it('leans the other way on a mirrored photo', () => {
+    const at = (flipH: boolean, flipV: boolean) => straighten(mergeEdit(defaultEdit(), { orient: { flipH, flipV } }), { angle: 2, confidence: 1 }, P).crop!.angle
+    expect([at(false, false), at(true, false), at(false, true), at(true, true)]).toEqual([2, -2, -2, 2])
   })
   it('ignores weak, tiny or implausible measurements and hand-straightened photos', () => {
     const e = defaultEdit()
@@ -89,4 +93,15 @@ describe('blemishes', () => {
     expect(addSpots(e, [spot(0.3, 0.1)], photo)).toBe(e)
     expect(addSpots(e, [spot(0.3, 0.2)], photo).heals).toHaveLength(2)
   })
+})
+
+describe('fitCrop', () => {
+  const U: Size = { w: 4000, h: 6000 }, ratio = (c: CropRect, p: Size) => (c.w * p.w) / (c.h * p.h)
+  const of = (a: number, p: Size, k = 1): CropRect => { const wide = a > p.w / p.h; return { cx: 0.5, cy: 0.5, w: (wide ? 1 : (p.h * a) / p.w) * k, h: (wide ? p.w / a / p.h : 1) * k, angle: 0, aspect: a } }
+  it('leaves a crop alone on photos of the same shape', () => { const c = of(16 / 9, P, 0.7); expect(fitCrop(c, P, { w: 3000, h: 2000 })).toBe(c) })
+  it('turns a wide crop with an upright photo and keeps its share', () => {
+    const c = fitCrop(of(16 / 9, P, 0.5), P, U); expect(ratio(c, U)).toBeCloseTo(9 / 16); expect(c.aspect).toBeCloseTo(9 / 16); expect(c.h).toBeCloseTo(0.5)
+  })
+  it('keeps 4:5 as 4:5 everywhere', () => { const c = fitCrop(of(0.8, P), P, U); expect(ratio(c, U)).toBeCloseTo(0.8); expect(onPhoto(c, U)).toBe(true) })
+  it('keeps a tilted crop on the photo', () => { const c = fitCrop({ ...of(1, P, 0.8), cx: 0.6, angle: 7 }, P, U); expect(ratio(c, U)).toBeCloseTo(1); expect(onPhoto(c, U)).toBe(true) })
 })

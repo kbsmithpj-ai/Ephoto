@@ -2,14 +2,15 @@ import { create } from 'zustand'
 import { api } from '../api/client'
 import type { AiMask, PhotoInfo } from '../types/models'
 import type { DeepPartial, EditParams, SectionKey } from '../types/edits'
-import { copySections, defaultEdit, mergeEdit, normalizeEdit, SECTIONS } from '../types/edits'
+import { copyTo } from '../recipes/steps'
+import { defaultEdit, mergeEdit, normalizeEdit, SECTIONS } from '../types/edits'
 import { useLibrary } from './library'
 import { toast } from '../ui/toast'
 import { renderPool } from '../services/renderPool'
 
 export type Tool = 'none' | 'crop' | 'heal' | 'mask' | 'wbPicker'
 export interface HistoryEntry { label: string; edit: EditParams; at: number }
-export interface Clipboard { edit: EditParams; sections: SectionKey[]; fromName: string }
+export interface Clipboard { edit: EditParams; sections: SectionKey[]; fromName: string; /** the photo it came from: a crop is refitted to photos of another shape */ size?: { width: number; height: number } }
 
 interface DevelopState {
   photoId: string | null
@@ -55,6 +56,8 @@ interface DevelopState {
 let timer: ReturnType<typeof setTimeout> | undefined
 /** unsaved edits by photo id: a failed save must survive moving on to the next photo */
 const dirty = new Map<string, EditParams>()
+/** saves on their way to the server */
+const sending = new Map<string, { edit: EditParams; done: Promise<void> }>()
 let openToken = 0
 
 const isDefault = (e: EditParams) => JSON.stringify(e) === JSON.stringify(defaultEdit())
@@ -66,6 +69,17 @@ export const useDevelop = create<DevelopState>((set, get) => {
     dirty.set(photoId, edit)
     clearTimeout(timer)
     timer = setTimeout(() => void get().flush(), 120) // short: this only runs on release, and saving is cheap
+  }
+  /** never rejects: an edit that couldn't be saved goes back to the unsaved ones */
+  const send = async (id: string, edit: EditParams, earlier?: Promise<void>): Promise<void> => {
+    await earlier // saves of one photo arrive in order
+    try {
+      useLibrary.getState().upsert([await api.putEdit(id, isDefault(edit) ? null : edit)])
+      renderPool.thumb(id, edit)
+    } catch (e) {
+      if (!dirty.has(id)) dirty.set(id, edit)
+      toast.error('Edit not saved yet', (e as Error).message + ' Ephoto will try again on your next change.')
+    }
   }
   const push = (label: string) => {
     const { history, index, edit, info } = get()
@@ -87,14 +101,15 @@ export const useDevelop = create<DevelopState>((set, get) => {
     async open(id) {
       if (get().photoId === id && get().info) return
       const token = ++openToken
+      const own = dirty.get(id) ?? sending.get(id)?.edit // newer than what the server would answer
       void get().flush()
       // never leave the previous photo's edit in place: anything done while loading would be saved onto this one
       set({ photoId: id, info: null, edit: defaultEdit(), history: [], index: -1, loading: 'info', error: null, activeMaskId: null, activeHealId: null, before: false, tool: get().tool === 'wbPicker' ? 'none' : get().tool })
       try {
         const [info, { edit }] = await Promise.all([api.info(id), api.getEdit(id)])
         if (token !== openToken) return
-        const e = normalizeEdit(edit)
-        set({ info, edit: e, history: [{ label: edit ? 'Opened' : 'Original', edit: e, at: Date.now() }], index: 0, loading: 'idle' })
+        const e = own ?? normalizeEdit(edit)
+        set({ info, edit: e, history: [{ label: (own ? !isDefault(own) : edit) ? 'Opened' : 'Original', edit: e, at: Date.now() }], index: 0, loading: 'idle' })
         const v = useLibrary.getState().visible, i = v.indexOf(id)
         void api.prefetch([v[i + 1], v[i + 2], v[i - 1]].filter(Boolean)).catch(() => {})
       } catch (e) { if (token === openToken) set({ loading: 'error', error: (e as Error).message }) }
@@ -119,33 +134,32 @@ export const useDevelop = create<DevelopState>((set, get) => {
       const { edit, photoId, info } = get()
       if (!info) return
       const keys = sections ?? SECTIONS.filter((s) => s.on).map((s) => s.key)
-      set({ clipboard: { edit: structuredClone(edit), sections: keys, fromName: useLibrary.getState().photos.get(photoId ?? '')?.fileName ?? '' } })
+      set({ clipboard: { edit: structuredClone(edit), sections: keys, fromName: useLibrary.getState().photos.get(photoId ?? '')?.fileName ?? '', size: { width: info.width, height: info.height } } })
       toast.show('Settings copied')
     },
     paste() {
       const c = get().clipboard
       if (!c) return void toast.show('Nothing copied yet')
-      if (!get().info) return
-      set({ edit: copySections(get().edit, c.edit, c.sections) }); push('Paste settings')
+      const to = get().info
+      if (!to) return
+      set({ edit: copyTo(get().edit, c.edit, c.sections, c.size, to) }); push('Paste settings')
     },
     async flush() {
       clearTimeout(timer)
       const batch = [...dirty]
       dirty.clear()
-      await Promise.all(batch.map(async ([id, edit]) => {
-        try {
-          useLibrary.getState().upsert([await api.putEdit(id, isDefault(edit) ? null : edit)])
-          renderPool.thumb(id, edit)
-        } catch (e) {
-          if (!dirty.has(id)) dirty.set(id, edit)
-          toast.error('Edit not saved yet', (e as Error).message + ' Ephoto will try again on your next change.')
-        }
-      }))
+      for (const [id, edit] of batch) {
+        const earlier = sending.get(id)?.done
+        const one = { edit, done: send(id, edit, earlier) }
+        sending.set(id, one)
+        void one.done.then(() => { if (sending.get(id) === one) sending.delete(id) })
+      }
+      await Promise.all([...sending.values()].map((s) => s.done))
     },
     replaceEdit(id, edit, label) {
       if (get().photoId !== id) return
       clearTimeout(timer)
-      dirty.delete(id)
+      dirty.delete(id); sending.delete(id)
       if (!get().info) { set({ photoId: null }); return void get().open(id) } // still loading the old edit: start over
       const h = [...get().history.slice(0, get().index + 1), { label, edit, at: Date.now() }].slice(-200)
       set({ edit, history: h, index: h.length - 1 })
@@ -156,6 +170,7 @@ export const useDevelop = create<DevelopState>((set, get) => {
 if (typeof window !== 'undefined') {
   // closing the window right after a change must not lose it
   const lastSave = () => {
+    for (const [id, s] of sending) if (!dirty.has(id)) void api.putEditOnExit(id, isDefault(s.edit) ? null : s.edit) // the window may take the running save with it
     for (const [id, edit] of [...dirty]) if (api.putEditOnExit(id, isDefault(edit) ? null : edit)) dirty.delete(id)
     return dirty.size === 0
   }

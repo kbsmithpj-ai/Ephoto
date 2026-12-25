@@ -1,7 +1,7 @@
 /** Runs recipes / sync / paste as background jobs with progress, a summary toast and undo. */
 import { api } from '../api/client'
 import { BUILTIN_PRESETS } from '../presets'
-import { BUILTIN_RECIPES, describeStep, runRecipe, syncEdits, type RecipeProgress } from '../recipes'
+import { BUILTIN_RECIPES, describeStep, restoreEdits, runRecipe, syncEdits, type RecipeProgress } from '../recipes'
 import { renderPool } from '../services/renderPool'
 import { useDevelop } from '../state/develop'
 import { useLibrary } from '../state/library'
@@ -61,10 +61,10 @@ export async function runRecipeJob(recipe: Recipe, ids: string[], title = recipe
 export const applyPresetTo = (p: Preset, ids: string[], amount = 100) =>
   runRecipeJob({ id: 'preset-' + p.id, name: p.name, description: '', builtin: false, base: 'onTop', steps: [{ type: 'preset', presetId: p.id, amount }] }, ids)
 
-export async function syncJob(ids: string[], from: EditParams, keys: SectionKey[], label: string) {
+export async function syncJob(ids: string[], from: EditParams, keys: SectionKey[], label: string, fromSize?: { width: number; height: number }) {
   if (!ids.length || !keys.length) return
   try {
-    const { undo } = await syncEdits(ids, from, keys)
+    const { undo } = await syncEdits(ids, from, keys, fromSize)
     toast.success(`${label} ${nPhotos(ids.length)}`, undefined, { label: 'Undo', run: pushUndo('pasting settings', undo) })
   } catch (e) { toast.error('Settings weren’t copied', (e as Error).message) }
 }
@@ -72,7 +72,7 @@ export async function syncJob(ids: string[], from: EditParams, keys: SectionKey[
 export async function copySettings(id: string, sections: SectionKey[]) {
   try {
     const edit = structuredClone(await currentEdit(id))
-    useDevelop.setState({ clipboard: { edit, sections, fromName: nameOf(id) } })
+    useDevelop.setState({ clipboard: { edit, sections, fromName: nameOf(id), size: useLibrary.getState().photos.get(id) } })
     toast.show(`Settings copied from ${nameOf(id)}`)
   } catch (e) { toast.error('Couldn’t copy settings', (e as Error).message) }
 }
@@ -80,7 +80,7 @@ export function pasteToSelection(ids?: string[]) {
   const c = useDevelop.getState().clipboard, t = ids ?? useLibrary.getState().targets()
   if (!c) return void toast.show('Nothing copied yet', 'Copy settings from an edited photo first.')
   if (!t.length) return void toast.show('Select the photos to paste onto')
-  return syncJob(t, c.edit, c.sections, 'Settings pasted to')
+  return syncJob(t, c.edit, c.sections, 'Settings pasted to', c.size)
 }
 
 export async function resetEdits(ids: string[]) {
@@ -94,6 +94,6 @@ export async function resetEdits(ids: string[]) {
     const had = ids.filter((id) => before[id])
     if (!had.length) return void toast.show('Nothing to reset', 'No edits on the selected photos.')
     await put(Object.fromEntries(had.map((id) => [id, null])), 'Remove edits')
-    toast.success(`Edits removed from ${nPhotos(had.length)}`, undefined, { label: 'Undo', run: pushUndo('reset', () => put(Object.fromEntries(had.map((id) => [id, before[id]])), 'Undo remove edits')) })
+    toast.success(`Edits removed from ${nPhotos(had.length)}`, undefined, { label: 'Undo', run: pushUndo('reset', () => restoreEdits(Object.fromEntries(had.map((id) => [id, null])), before, 'Undo remove edits')) })
   } catch (e) { toast.error('Couldn’t reset', (e as Error).message) }
 }

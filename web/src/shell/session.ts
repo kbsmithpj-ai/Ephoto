@@ -70,7 +70,8 @@ export async function refreshConfig() {
 }
 
 // ---------------------------------------------------------------- undo (library-level actions: metadata, recipes, sync)
-interface UndoItem { label: string; run(): Promise<void> | void }
+/** run may resolve to the number of photos it left alone because they were changed since */
+interface UndoItem { label: string; run(): Promise<number | void> | void }
 const undoStack: UndoItem[] = []
 /** returns a function that undoes exactly this item, once */
 export function pushUndo(label: string, run: UndoItem['run']) {
@@ -79,7 +80,7 @@ export function pushUndo(label: string, run: UndoItem['run']) {
   return () => { const i = undoStack.indexOf(item); if (i >= 0) { undoStack.splice(i, 1); void exec(item) } }
 }
 async function exec(item: UndoItem) {
-  try { await item.run(); toast.show(`Undid ${item.label}`) } catch (e) { toast.error(`Couldn’t undo ${item.label}`, (e as Error).message) }
+  try { const kept = await item.run(); toast.show(`Undid ${item.label}`, kept ? `${kept} ${kept === 1 ? 'photo was' : 'photos were'} edited since and kept as ${kept === 1 ? 'it is' : 'they are'}.` : undefined) } catch (e) { toast.error(`Couldn’t undo ${item.label}`, (e as Error).message) }
 }
 export function undoLast() { const i = undoStack.pop(); if (i) void exec(i); else toast.show('Nothing to undo') }
 

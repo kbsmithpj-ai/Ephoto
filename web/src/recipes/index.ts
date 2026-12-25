@@ -4,16 +4,17 @@ import { renderPool } from '../services/renderPool'
 import { useDevelop } from '../state/develop'
 import { useLibrary } from '../state/library'
 import type { EditParams, SectionKey } from '../types/edits'
-import { copySections, defaultEdit, normalizeEdit, SECTIONS } from '../types/edits'
+import { defaultEdit, normalizeEdit, SECTIONS, uid } from '../types/edits'
 import type { AnalyzeResult, ExportSettings, Photo, Preset, Recipe, RecipeStep } from '../types/models'
-import { addSpots, applyAutoTone, applySettings, cropTo, freshBase, matchDeltas, straighten, turnedSize } from './steps'
+import { addSpots, applyAutoTone, applySettings, copyTo, cropTo, freshBase, matchDeltas, straighten, turnedSize, type PhotoSize } from './steps'
 export { BUILTIN_RECIPES } from './builtin'
 
 export interface RecipeProgress { /** photos finished, including failed ones */ done: number; total: number; current: string; errors: { id: string; message: string }[]; outputs: string[] }
-export interface RecipeRun { promise: Promise<RecipeProgress>; cancel(): void; /** restore every photo's previous edit + metadata */ undo(): Promise<void> }
+export interface RecipeRun { promise: Promise<RecipeProgress>; cancel(): void; /** put back each photo's previous edit + metadata, except where it was changed since. Resolves to the number of photos left alone */ undo(): Promise<number> }
 
 type Edits = Record<string, EditParams | null>
 type Meta = Pick<Photo, 'rating' | 'label' | 'keywords' | 'copyright'>
+const metaOf = (p: Photo): Meta => ({ rating: p.rating, label: p.label, keywords: [...p.keywords], copyright: p.copyright })
 type Step<T extends RecipeStep['type']> = Extract<RecipeStep, { type: T }>
 const CONCURRENCY = 3, BATCH = 100, SAVE_DELAY = 300
 
@@ -56,6 +57,21 @@ async function saveEdits(edits: Edits, label: string, onError?: (id: string, e: 
   return saved
 }
 
+/** Is the stored edit still the one we know? Automatic heal sources are filled in when a photo is viewed; that is not a change. */
+function unchanged(now: EditParams | null, known: EditParams | null): boolean {
+  const n = normalizeEdit(now), k = normalizeEdit(known)
+  return same({ ...n, heals: n.heals.map((h, i) => (k.heals[i]?.id === h.id && !k.heals[i].source ? { ...h, source: k.heals[i].source } : h)) }, k)
+}
+/** Undo for many photos: later work wins, so only photos that still hold exactly what was written go back. Resolves to the number left alone. */
+export async function restoreEdits(wrote: Edits, before: Edits, label: string): Promise<number> {
+  const ids = Object.keys(wrote)
+  if (!ids.length) return 0
+  await useDevelop.getState().flush()
+  const now = await loadEdits(ids), back = ids.filter((id) => unchanged(now[id], wrote[id]))
+  await saveEdits(Object.fromEntries(back.map((id) => [id, before[id] ? normalizeEdit(before[id]) : null])), label)
+  return ids.length - back.length
+}
+
 async function resolvePresets(steps: RecipeStep[]): Promise<Map<string, Preset>> {
   const map = new Map(BUILTIN_PRESETS.map((p) => [p.id, p]))
   const need = steps.filter((s): s is Step<'preset'> => s.type === 'preset').map((s) => s.presetId).filter((id) => !map.has(id))
@@ -81,7 +97,8 @@ export function runRecipe(r: Recipe, idsIn: string[], on: (p: RecipeProgress) =>
     failed.add(id); state.errors.push({ id, message: message(e) }); state.done++; emit()
   }
   let before: Edits = {}
-  const metaBefore = new Map<string, Meta>(), savedIds = new Set<string>()
+  const wrote: Edits = {}, runId = uid()
+  const metaWrote = new Map<string, { before: Meta; after: Meta }>(), metaSet: Parameters<typeof api.patchPhotos>[1] = {}
 
   const main = async (): Promise<RecipeProgress> => {
     if (!ids.length) return state
@@ -89,30 +106,27 @@ export function runRecipe(r: Recipe, idsIn: string[], on: (p: RecipeProgress) =>
     const presets = await resolvePresets(r.steps)
     await useDevelop.getState().flush()
     before = await loadEdits(ids)
+    const loadedAt = Date.now()
 
-    // ---- metadata first, so exported files carry it
-    const metaSteps = r.steps.filter((s): s is Step<'meta'> => s.type === 'meta')
-    if (metaSteps.length && !signal.aborted) {
-      const set: Parameters<typeof api.patchPhotos>[1] = {}
-      for (const m of metaSteps) {
-        if (m.rating !== undefined) set.rating = m.rating
-        if (m.label !== undefined) set.label = m.label
-        if (m.copyright !== undefined) set.copyright = m.copyright
-        if (m.addKeywords?.length) set.addKeywords = [...new Set([...(set.addKeywords ?? []), ...m.addKeywords])]
-      }
-      if (Object.keys(set).length) {
-        emit('Writing ratings and keywords')
-        const patch = async (list: string[]) => {
-          for (const id of list) { const p = photoOf(id); if (p) metaBefore.set(id, { rating: p.rating, label: p.label, keywords: [...p.keywords], copyright: p.copyright }) }
-          useLibrary.getState().upsert(await api.patchPhotos(list, set))
-        }
-        try { await patch(ids) } catch { for (const id of ids) if (!signal.aborted) try { await patch([id]) } catch (e) { fail(id, e) } }
-      }
+    // ---- metadata, written with each finished photo and before its export
+    for (const m of r.steps) if (m.type === 'meta') {
+      if (m.rating !== undefined) metaSet.rating = m.rating
+      if (m.label !== undefined) metaSet.label = m.label
+      if (m.copyright !== undefined) metaSet.copyright = m.copyright
+      if (m.addKeywords?.length) metaSet.addKeywords = [...new Set([...(metaSet.addKeywords ?? []), ...m.addKeywords])]
+    }
+    const hasMeta = Object.keys(metaSet).length > 0
+    const writeMeta = async (list: string[]) => {
+      const was = new Map(list.flatMap((id) => { const p = photoOf(id); return p ? [[id, metaOf(p)] as const] : [] }))
+      const now = await api.patchPhotos(list, metaSet)
+      for (const p of now) { const b = was.get(p.id); if (b) metaWrote.set(p.id, { before: b, after: metaOf(p) }) }
+      useLibrary.getState().upsert(now)
     }
 
     // ---- edits
     const steps = r.steps.filter((s) => s.type !== 'meta')
-    const edits = new Map(ids.map((id) => { const e = normalizeEdit(before[id]); return [id, r.base === 'fresh' ? freshBase(e) : e] as const }))
+    const start = (id: string) => { const e = normalizeEdit(before[id]); return r.base === 'fresh' ? freshBase(e) : e }
+    const edits = new Map(ids.map((id) => [id, start(id)] as const))
     const exportsOf = new Map<string, { settings: ExportSettings; edit: EditParams }[]>()
     const analysed = new Map<string, Promise<AnalyzeResult>>()
     const analyze = (id: string) => { let a = analysed.get(id); if (!a) analysed.set(id, a = api.analyze(id)); return a }
@@ -123,7 +137,7 @@ export function runRecipe(r: Recipe, idsIn: string[], on: (p: RecipeProgress) =>
       const set = (n: EditParams) => void edits.set(id, n)
       const sized = (): Photo => { if (!photo?.width || !photo.height) throw new Error('This photo is no longer in the library'); return photo }
       if (s.type === 'preset') set(applyPreset(e, presets.get(s.presetId)!, s.amount))
-      else if (s.type === 'settings') set(applySettings(e, s))
+      else if (s.type === 'settings') set(applySettings(e, s, photo))
       else if (s.type === 'autoTone') set(applyAutoTone(e, (await analyze(id)).tone, s.strength))
       else if (s.type === 'autoWb') { const { wb } = await analyze(id); set({ ...e, wb: { mode: 'auto', temp: Math.round(wb.temp), tint: Math.round(wb.tint) } }) }
       else if (s.type === 'autoStraighten') set(straighten(e, (await analyze(id)).straighten, turnedSize(sized(), e)))
@@ -138,15 +152,24 @@ export function runRecipe(r: Recipe, idsIn: string[], on: (p: RecipeProgress) =>
       clearTimeout(timer); timer = undefined
       const list = queue; queue = []
       if (list.length) saving = saving.then(async () => {
-        const put = Object.fromEntries(list.map((id) => [id, edits.get(id)!]))
-        for (const id of await saveEdits(put, r.name, fail)) { savedIds.add(id); if (!exportsOf.has(id)) state.done++ }
+        try {
+          await useDevelop.getState().flush()
+          const now = await loadEdits(list)
+          for (const id of list) if (!unchanged(now[id], before[id])) fail(id, new Error('You edited this photo while the recipe was running, so your version was kept. Apply the recipe again to add it.'))
+        } catch (e) { for (const id of list) fail(id, e); return }
+        const put = Object.fromEntries(list.filter((id) => !failed.has(id) && changed(id)).map((id) => [id, edits.get(id)!]))
+        for (const id of await saveEdits(put, r.name, fail)) wrote[id] = put[id]
+        const ok = list.filter((id) => !failed.has(id))
+        if (hasMeta && ok.length) try { await writeMeta(ok) } catch { for (const id of ok) try { await writeMeta([id]) } catch (e) { fail(id, e) } }
+        state.done += ok.filter((id) => !failed.has(id) && !exportsOf.has(id)).length
         emit()
       })
       return saving
     }
+    const changed = (id: string) => !same(edits.get(id), normalizeEdit(before[id]))
     let exporting: Promise<void> = Promise.resolve()
     const finish = (id: string): Promise<void> | void => {
-      if (!same(edits.get(id), normalizeEdit(before[id]))) { queue.push(id); if (queue.length >= BATCH) void flush(); else timer ??= setTimeout(() => void flush(), SAVE_DELAY) }
+      if (hasMeta || changed(id)) { queue.push(id); if (queue.length >= BATCH) void flush(); else timer ??= setTimeout(() => void flush(), SAVE_DELAY) }
       else if (!exportsOf.has(id)) { state.done++; emit() }
       const jobs = exportsOf.get(id)
       if (!jobs) return
@@ -158,7 +181,7 @@ export function runRecipe(r: Recipe, idsIn: string[], on: (p: RecipeProgress) =>
         try {
           for (const j of jobs) {
             emit(`Exporting ${photoOf(id)?.fileName ?? 'photo'}`)
-            const out = await renderPool.export(id, j.edit, j.settings, seq, undefined, signal)
+            const out = await renderPool.export(id, j.edit, { ...j.settings, run: runId }, seq, undefined, signal)
             if (!out.skipped) state.outputs.push(out.path)
           }
           state.done++; emit()
@@ -182,6 +205,8 @@ export function runRecipe(r: Recipe, idsIn: string[], on: (p: RecipeProgress) =>
       const last = i === phases.length - 1
       await pool(live(), CONCURRENCY, signal, async (id) => {
         try {
+          // on a long run, start from what the photo looks like now, not from when the recipe was started
+          if (i === 0 && Date.now() - loadedAt > 1500) { await useDevelop.getState().flush(); before[id] = (await loadEdits([id]))[id]; edits.set(id, start(id)) }
           for (const s of phases[i]) {
             if (signal.aborted) return
             if (s.type !== 'export') emit(`${WORKING[s.type]} ${photoOf(id)?.fileName ?? 'photo'}`)
@@ -200,14 +225,24 @@ export function runRecipe(r: Recipe, idsIn: string[], on: (p: RecipeProgress) =>
   }
   const promise = main()
 
-  let undone: Promise<void> | null = null
+  let undone: Promise<number> | null = null
   const undo = async () => {
     ctrl.abort()
     await promise.catch(() => {})
-    if (savedIds.size) await saveEdits(Object.fromEntries([...savedIds].map((id) => [id, before[id] ? normalizeEdit(before[id]) : null])), `Undo ${r.name}`)
-    const groups = new Map<string, { meta: Meta; ids: string[] }>()
-    for (const [id, meta] of metaBefore) { const k = JSON.stringify(meta), g = groups.get(k); g ? g.ids.push(id) : groups.set(k, { meta, ids: [id] }) }
-    for (const g of groups.values()) useLibrary.getState().upsert(await api.patchPhotos(g.ids, g.meta))
+    const kept = await restoreEdits(wrote, before, `Undo ${r.name}`)
+    const groups = new Map<string, { set: Partial<Meta>; ids: string[] }>()
+    for (const [id, m] of metaWrote) {
+      const now = photoOf(id), set: Partial<Meta> = {}
+      if (!now) continue
+      if (metaSet.rating !== undefined && now.rating === m.after.rating) set.rating = m.before.rating
+      if (metaSet.label !== undefined && now.label === m.after.label) set.label = m.before.label
+      if (metaSet.copyright !== undefined && now.copyright === m.after.copyright) set.copyright = m.before.copyright
+      if (metaSet.addKeywords) set.keywords = now.keywords.filter((k) => m.before.keywords.includes(k) || !metaSet.addKeywords!.includes(k))
+      const k = JSON.stringify(set), g = groups.get(k)
+      g ? g.ids.push(id) : groups.set(k, { set, ids: [id] })
+    }
+    for (const g of groups.values()) if (Object.keys(g.set).length) useLibrary.getState().upsert(await api.patchPhotos(g.ids, g.set))
+    return kept
   }
   return {
     promise, cancel: () => ctrl.abort(),
@@ -219,15 +254,15 @@ const WORKING: Record<Exclude<RecipeStep['type'], 'export' | 'meta' | 'matchExpo
   preset: 'Editing', settings: 'Editing', crop: 'Cropping', autoTone: 'Correcting light in', autoWb: 'Balancing color in', autoStraighten: 'Leveling', blemish: 'Finding spots in',
 }
 
-/** copy the given sections of one edit to many photos (Sync / paste to selection) */
-export async function syncEdits(idsIn: string[], from: EditParams, keys: SectionKey[]): Promise<{ undo(): Promise<void> }> {
+/** copy the given sections of one edit to many photos (Sync / paste to selection). fromSize: the photo the edit comes from, so a crop keeps its shape */
+export async function syncEdits(idsIn: string[], from: EditParams, keys: SectionKey[], fromSize?: PhotoSize): Promise<{ undo(): Promise<number> }> {
   const ids = [...new Set(idsIn)], source = structuredClone(from)
   await useDevelop.getState().flush()
   const before = await loadEdits(ids)
   const next: Edits = {}
-  for (const id of ids) { const cur = normalizeEdit(before[id]), e = copySections(cur, source, keys); if (!same(e, cur)) next[id] = e }
+  for (const id of ids) { const cur = normalizeEdit(before[id]), e = copyTo(cur, source, keys, fromSize, photoOf(id)); if (!same(e, cur)) next[id] = e }
   await saveEdits(next, 'Sync settings')
-  return { undo: async () => { await saveEdits(Object.fromEntries(Object.keys(next).map((id) => [id, before[id] ? normalizeEdit(before[id]) : null])), 'Undo sync') } }
+  return { undo: () => restoreEdits(next, before, 'Undo sync') }
 }
 
 const RATIOS: [number, string][] = [[1, 'square'], [1.25, '5:4'], [4 / 3, '4:3'], [1.5, '3:2'], [1.6, '16:10'], [16 / 9, '16:9'], [2, '2:1'], [65 / 24, '65:24']]

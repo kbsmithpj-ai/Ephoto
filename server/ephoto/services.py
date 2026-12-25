@@ -12,7 +12,7 @@ from typing import Any, Callable
 from .backends import Backends
 from .catalog import Catalog
 from .fsbrowse import friendly_os_error
-from .importer import Importer
+from .importer import Importer, is_other_photo, photo_record, quick_hash
 from .jobs import EventBus, JobManager, UserError
 from .thumbs import Thumbs
 
@@ -96,7 +96,7 @@ class Services:
             except OSError:
                 here = set()
             for p in ps:
-                gone = p["fileName"] not in here and not os.path.exists(p["path"])
+                gone = not (p["fileName"] in here and os.path.dirname(p["path"]) == folder) and not os.path.exists(p["path"])
                 if gone != p["missing"]:
                     change[p["id"]] = gone
         if change:
@@ -114,6 +114,14 @@ class Services:
             raise friendly_os_error(e, p["path"]) from e
         priv = self.catalog.private(photo_id)
         if (priv["size"], priv["mtime_ns"]) != (st.st_size, st.st_mtime_ns):
+            if priv["content_hash"] and quick_hash(p["path"], st.st_size) != priv["content_hash"]:
+                try:
+                    other = is_other_photo(p, photo_record(self.backends.raw, p["path"]))
+                except Exception:  # unreadable: opening it explains why
+                    other = False
+                if other:
+                    self.bus.publish({"type": "photos", "photos": self.catalog.retire(photo_id)})
+                    raise UserError(f"A different photo is now stored as {p['fileName']}. Your edits are kept; use “Find original file…” if you still have this one, and import the folder to add the new one.", 409)
             for q in [p, *self.catalog.copies(p["masterId"] or p["id"])]:
                 self.catalog.update(q["id"], size=st.st_size, mtime_ns=st.st_mtime_ns)
         return p, p["path"], self.catalog.content_key(photo_id)

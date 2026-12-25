@@ -60,6 +60,14 @@ def photo_record(raw: Any, path: str) -> dict:
     return rec
 
 
+def is_other_photo(old: dict, rec: dict) -> bool:
+    """The file at a known path has new content. Is it another photo (a card that was formatted, numbering that started over),
+    rather than the same one saved again by some other program?"""
+    if (old["takenAt"], old["camera"]) != (rec["takenAt"], rec["camera"]):
+        return True
+    return rec["isRaw"] and (not rec["takenAt"] or (old["width"], old["height"]) != (rec["width"], rec["height"]))
+
+
 @dataclass
 class Scan:
     files: list[tuple[str, str | None]]  # (path, camera JPEG beside it)
@@ -209,7 +217,8 @@ class Importer:
 
     # ---- one file
     def _known(self, path: str, st: os.stat_result) -> list[dict] | None:
-        """The catalog already has this path: refresh it if the file was replaced or has come back."""
+        """The catalog already has this path: refresh it if the file was changed or has come back. None when the path is new,
+        or now holds a different photo; the old one then stays in the library as missing, with its edits."""
         p = self.catalog.find_path(path)
         if p is None:
             return None
@@ -218,6 +227,9 @@ class Importer:
             h, size = quick_hash(path, st.st_size), {}
             if h != priv["content_hash"]:
                 rec = photo_record(self.backends.raw, path)
+                if priv["content_hash"] and is_other_photo(p, rec):
+                    self.publish({"type": "photos", "photos": self.catalog.retire(p["id"])})
+                    return None
                 size = {"width": rec["width"], "height": rec["height"]}
             return self.catalog.relink(p["id"], p["path"], size=st.st_size, mtime_ns=st.st_mtime_ns, content_hash=h, **size)
         return []
@@ -279,6 +291,7 @@ class Importer:
         if dest_dir is not None and files:
             self._check_room(dest_dir, files)
         import_id, claimed, lock = new_id(), set(), threading.Lock()
+        job.extra["importId"] = import_id
         n, failures, siblings, done = Counter(), [], 0, 0
         batch: list[tuple[dict, dict]] = []
         last_flush = time.monotonic()
@@ -385,6 +398,8 @@ class Importer:
             for n in range(10_000):
                 stem, ext = os.path.splitext(name)
                 final = tmp.parent / (f"{stem}-{n}{ext}" if n else name)
+                if self.catalog.find_path(str(final)):  # belongs to a photo whose file is gone for now
+                    continue
                 if place_without_overwriting(tmp, final):
                     break
             else:

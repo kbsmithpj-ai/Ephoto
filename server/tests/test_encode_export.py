@@ -89,6 +89,17 @@ def test_conflicts(src):
     assert o["path"] == a["path"] and Image.open(o["path"]).size == (320, 100)
 
 
+@pytest.mark.parametrize("conflict", ["overwrite", "skip"])
+def test_photos_of_one_export_never_replace_each_other(src, tmp_path, conflict):
+    out = str(tmp_path / "out")
+    def names(run):
+        return [(Path(r["path"]).name, r["skipped"]) for r in (_go(src, dest=out, conflict=conflict, run=run) for _ in range(3))]
+    new = ["DSCF0001.jpg", "DSCF0001-2.jpg", "DSCF0001-3.jpg"]
+    assert names("one") == [(n, False) for n in new]
+    assert names("two") == [(n, conflict == "skip") for n in new]  # the next export treats them as already there
+    assert sorted(os.listdir(out)) == sorted(new)
+
+
 def test_parallel_rename_never_collides(src):
     with ThreadPoolExecutor(8) as ex:
         out = list(ex.map(lambda i: _go(src, naming="same")["path"], range(24)))

@@ -102,6 +102,8 @@ export interface ExportSettings {
   naming: string; conflict: 'rename' | 'overwrite' | 'skip'
   metadata: 'all' | 'copyright' | 'none'; stripGps: boolean
   watermark: { enabled: boolean; text: string; position: 'br' | 'bl' | 'tr' | 'tl' | 'center'; opacity: number; size: number }
+  /** set for each export and never saved: photos exported together that share a name are numbered instead of replacing each other */
+  run?: string
 }
 export const DEFAULT_EXPORT: ExportSettings = {
   format: 'jpeg', quality: 92, bits: 8, colorSpace: 'srgb', resize: { mode: 'none', value: 2048, noUpscale: true },
@@ -112,7 +114,7 @@ export const DEFAULT_EXPORT: ExportSettings = {
 /** Batch recipe: an ordered list of steps run against each selected photo. */
 export type RecipeStep =
   | { type: 'preset'; presetId: string; amount: number /*0..200*/ }
-  | { type: 'settings'; edit: DeepPartial<EditParams>; sections: SectionKey[] }
+  | { type: 'settings'; edit: DeepPartial<EditParams>; sections: SectionKey[]; /** size of the photo they came from, so that a crop keeps its shape */ size?: { width: number; height: number } }
   | { type: 'autoTone'; strength: number /*0..100*/ }
   | { type: 'autoWb' }
   | { type: 'matchExposure' } // even out brightness across the whole group
@@ -134,7 +136,7 @@ export interface AnalyzeResult {
   medianEv: number
 }
 
-export interface Job { id: string; kind: string; title: string; done: number; total: number; state: 'running' | 'done' | 'error' | 'cancelled'; message: string }
+export interface Job { id: string; kind: string; title: string; done: number; total: number; state: 'running' | 'done' | 'error' | 'cancelled'; message: string; /** imports: the importId of the photos this job adds */ importId?: string }
 export interface Snapshot { id: string; photoId: string; name: string; createdAt: string; edit: EditParams }
 export interface FsEntry { name: string; path: string; isDir: boolean; photoCount: number }
 export interface FsListing { path: string; parent: string | null; entries: FsEntry[]; places: { name: string; path: string; kind: 'home' | 'pictures' | 'volume' | 'desktop' | 'camera' | 'downloads' }[]; photoCount: number }

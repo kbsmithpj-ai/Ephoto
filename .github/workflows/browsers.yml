@@ -1,4 +1,4 @@
-# Runs the shipped app end to end on X-T3 RAFs, in Chrome, Safari's engine and Firefox on a Mac, and Chrome on Windows.
+# Runs the shipped app end to end on X-T3 RAFs, in Chrome, Safari's engine and Firefox on a Mac, Chrome on Windows, and Firefox and WebKit on Linux.
 name: Browsers
 on:
   workflow_dispatch:
@@ -17,6 +17,9 @@ jobs:
           - { os: macos-latest, browser: webkit }
           - { os: macos-latest, browser: firefox }
           - { os: windows-latest, browser: chrome }
+          # same engines without a graphics chip, for when no Mac is free
+          - { os: ubuntu-latest, browser: firefox }
+          - { os: ubuntu-latest, browser: webkit }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     defaults: { run: { shell: bash } }
@@ -38,7 +41,7 @@ jobs:
       - run: pip install -q -r requirements.txt
       - run: npm i --no-save --no-package-lock --prefix e2e-deps playwright && ln -sf ../../e2e-deps/node_modules web/e2e/node_modules || cp -r e2e-deps/node_modules web/e2e/node_modules
       - if: matrix.browser != 'chrome'
-        run: web/e2e/node_modules/.bin/playwright install ${{ matrix.browser }}
+        run: web/e2e/node_modules/.bin/playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} ${{ matrix.browser }}
       - run: PYTHON=python node web/e2e/smoke.mjs samples e2e-out ${{ matrix.browser }}
       - if: always()
         uses: actions/upload-artifact@v4

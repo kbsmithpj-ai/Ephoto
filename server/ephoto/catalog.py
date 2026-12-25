@@ -381,6 +381,14 @@ class Catalog:
                                        ext=os.path.splitext(path)[1].lower().lstrip("."), path_key=path_key(path), **extra))
             return out
 
+    def retire(self, i: str) -> list[dict]:
+        """Another picture now has this photo's file name: keep the record, its edits and copies as a missing photo, off that path."""
+        with self._tx():
+            master = self.photo(i)["masterId"] or i
+            p = self._photos[master]
+            path = os.path.join(p["folder"], f".replaced-{master[:8]}", p["fileName"])  # never exists; "Find original file" sets a real one
+            return [self.update(j, path=path, path_key=path_key(path), missing=True) for j in (master, *(q["id"] for q in self.copies(master)))]
+
     def remove(self, ids: list[str]) -> tuple[list[str], list[dict]]:
         """Forgets photos. If a master goes but its copies stay, the oldest copy takes its place.
         Returns (removed ids, records that changed as a result)."""

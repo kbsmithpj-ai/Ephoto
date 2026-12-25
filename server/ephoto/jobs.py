@@ -83,6 +83,7 @@ class Job:
         self.done = 0
         self.state = "running"
         self.message = ""
+        self.extra: dict[str, Any] = {}  # more fields for the window, such as importId
         self._cancel = threading.Event()
         self._manager = manager
         self._last_pub = 0.0
@@ -109,7 +110,7 @@ class Job:
 
     def to_dict(self) -> dict[str, Any]:
         return {"id": self.id, "kind": self.kind, "title": self.title, "done": self.done, "total": self.total,
-                "state": self.state, "message": self.message}
+                "state": self.state, "message": self.message, **self.extra}
 
 
 class JobManager:

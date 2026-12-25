@@ -197,3 +197,56 @@ def test_scan_survives_link_loops(s, tmp_path):
     make_photo(tmp_path / "a/1.RAF", 1)
     os.symlink(tmp_path / "a", tmp_path / "a/loop")
     assert len(scan([str(tmp_path / "a"), str(tmp_path / "a/1.RAF")], True, s.backends).files) == 1
+
+
+def _reused_card(s, tmp_path):
+    """A photo added from a card, edited, then the card is formatted and the next shoot starts at the same number."""
+    f = make_photo(tmp_path / "card/DSCF1.RAF", 1)
+    run(s, tmp_path / "card")
+    old = s.catalog.photos()[0]
+    s.catalog.put_edits({old["id"]: {"v": 1}})
+    s.catalog.patch_photos([old["id"]], {"rating": 5})
+    s.catalog.virtual_copy(old["id"])
+    make_photo(f, 7, taken="2025-01-02T03:04:05")
+    os.utime(f, (2e9, 2e9))
+    return old, f
+
+
+@pytest.mark.parametrize("mode", ["add", "copy"])
+def test_a_new_photo_under_an_old_name_is_a_new_photo(s, tmp_path, mode):
+    old, f = _reused_card(s, tmp_path)
+    job = run(s, tmp_path / "card", mode=mode, dest=tmp_path / "dest")
+    assert "Added 1 photo." in job.message and job.to_dict()["importId"]
+    new = next(p for p in s.catalog.photos() if p["takenAt"].startswith("2025"))
+    assert not new["edited"] and new["rating"] == 0 and not new["missing"] and new["importId"] == job.to_dict()["importId"]
+    kept = [p for p in s.catalog.photos() if p["takenAt"].startswith("2024")]
+    s.check_missing()
+    assert len(kept) == 2 and all(s.catalog.photo(p["id"])["missing"] for p in kept)
+    assert s.catalog.photo(old["id"])["edited"] and s.catalog.photo(old["id"])["rating"] == 5
+    assert "No new photos" in run(s, tmp_path / "card", mode=mode, dest=tmp_path / "dest").message
+
+
+def test_opening_a_photo_whose_file_became_another_one(s, tmp_path):
+    old, _ = _reused_card(s, tmp_path)
+    with pytest.raises(UserError, match="A different photo is now stored as DSCF1.RAF"):
+        s.source(old["id"])
+    assert s.catalog.photo(old["id"])["missing"] and s.catalog.photo(old["id"])["edited"]
+
+
+def test_the_same_photo_saved_again_keeps_its_record(s, tmp_path):
+    f = make_photo(tmp_path / "a/1.jpg", 1)
+    run(s, tmp_path / "a")
+    make_photo(f, 5)  # retouched elsewhere: new pixels, same date and camera
+    os.utime(f, (2e9, 2e9))
+    assert "1 was already" in run(s, tmp_path / "a").message and len(s.catalog.photos()) == 1
+    s.source(s.catalog.photos()[0]["id"])
+
+
+def test_upload_under_the_name_of_a_deleted_one(s, tmp_path):
+    up = s.home / "Uploads"
+    first = s.importer.adopt_upload(Path(make_photo(up / ".a.part", 1)), "x.RAF", "i")
+    os.unlink(first["path"])
+    second = s.importer.adopt_upload(Path(make_photo(up / ".b.part", 2, taken="2025-01-01T00:00:00")), "x.RAF", "i")
+    assert second["id"] != first["id"] and second["fileName"] == "x-1.RAF"
+    back = s.importer.adopt_upload(Path(make_photo(up / ".c.part", 1)), "x.RAF", "i")
+    assert back["id"] == first["id"]

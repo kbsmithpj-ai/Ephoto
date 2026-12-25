@@ -27,7 +27,7 @@ export async function runExport(ids: string[], settings: ExportSettings) {
     putJob({ id, done: i, message: name })
     try {
       const { edit } = await api.getEdit(ids[i])
-      const r = await renderPool.export(ids[i], normalizeEdit(edit), settings, i + 1, (f) => putJob({ id, done: i + Math.min(0.99, Math.max(0, f)), message: name }), ac.signal)
+      const r = await renderPool.export(ids[i], normalizeEdit(edit), { ...settings, run: id }, i + 1, (f) => putJob({ id, done: i + Math.min(0.99, Math.max(0, f)), message: name }), ac.signal)
       if (r.skipped) skipped++; else written++
       out = r.path
     } catch (e) {

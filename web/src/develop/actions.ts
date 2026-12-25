@@ -3,6 +3,7 @@ import { api } from '../api/client'
 import { applyPreset } from '../presets'
 import { useDevelop } from '../state/develop'
 import { useLibrary } from '../state/library'
+import { levelAngle } from '../recipes/steps'
 import type { DeepPartial, EditParams, LocalAdjust, Mask, MaskComponent, MaskShape, SectionKey } from '../types/edits'
 import { defaultEdit, LOCAL_ZERO, SECTIONS, uid } from '../types/edits'
 import type { AnalyzeResult, Preset } from '../types/models'
@@ -54,7 +55,7 @@ export async function autoStraighten() {
     if (dev().photoId !== id) return null
     if (s.confidence < 0.2) { toast.show('No clear horizon or verticals found', 'Draw a line along something level instead.'); return null }
     if (Math.abs(s.angle) < 0.05) toast.show('Already level')
-    return s.angle
+    return levelAngle(s.angle, dev().edit)
   } catch (e) { toast.error('Couldn’t analyze this photo', (e as Error).message); return null }
 }
 

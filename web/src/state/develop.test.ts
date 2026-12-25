@@ -35,3 +35,19 @@ test('a failed save is retried after moving to another photo', async () => {
   await d().open('b'); await new Promise((r) => setTimeout(r)); d().update({ basic: { exposure: 1 } }, 'Exposure'); await d().flush()
   expect(h.put.mock.calls.map((c) => [c[0], c[1].basic.exposure])).toEqual([['a', 2], ['a', 2], ['b', 1]])
 })
+test('coming back to a photo whose save is unfinished shows the newest edit', async () => {
+  let go!: () => void
+  h.put.mockImplementationOnce(async (id: string) => { await new Promise<void>((r) => { go = r }); return { id } })
+  await d().open('a'); d().update({ basic: { exposure: 2 } }, 'Exposure')
+  await d().open('b'); await d().open('a')
+  expect(d().edit.basic.exposure).toBe(2)
+  d().update({ basic: { contrast: 5 } }, 'Contrast')
+  const all = d().flush(); await new Promise((r) => setTimeout(r)); expect(h.put).toHaveBeenCalledTimes(1) // the second save waits for the first
+  go(); await all
+  expect(h.put.mock.calls.map((c) => [c[1].basic.exposure, c[1].basic.contrast])).toEqual([[2, 0], [2, 5]])
+})
+test('a save that failed is what the photo opens with', async () => {
+  h.put.mockRejectedValueOnce(new Error('offline'))
+  await d().open('a'); d().update({ basic: { exposure: 2 } }, 'Exposure'); await d().flush(); d().close()
+  await d().open('a'); expect(d().edit.basic.exposure).toBe(2)
+})

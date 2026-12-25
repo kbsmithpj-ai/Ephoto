@@ -17,9 +17,9 @@ Binary container **EPH1**: `'EPH1' | u32le jsonLen | json utf-8 | zero pad to mu
 | GET /api/photos/{id}/pixels?level=small\|preview\|full | EPH1 `{width,height}` + RGB float16 |
 | POST /api/photos/{id}/heal `{ops,level}` | EPH1 `{patches:[{opId,x,y,w,h}],sources:{opId:{dx,dy}\|null}}` + RGBA float16 per patch in order |
 | POST /api/photos/{id}/blemishes · GET …/mask?kind=&x=&y= · GET …/analyze | mask: EPH1 `{width,height,kind,confidence}` + u8 |
-| GET /api/fs · POST /api/import · POST /api/upload?name=&importId= | import returns a Job; progress + new photos over SSE |
+| GET /api/fs · POST /api/import · POST /api/upload?name=&importId= | import returns a Job; progress + new photos over SSE. The finished job carries `importId`, the one its photos have. A known path that now holds a different photo becomes a new photo; the old record stays as missing, with its edits |
 | collections, presets, recipes, luts | CRUD |
-| POST /api/export/image | EPH1 request `{photoId,settings,seq,width,height,bits}` + pixels |
+| POST /api/export/image | EPH1 request `{photoId,settings,seq,width,height,bits}` + pixels. `settings.run`: one id per export, so its photos never replace each other |
 | GET /api/jobs · POST /api/jobs/{id}/cancel · GET /api/events (SSE) · POST /api/prefetch · POST /api/reveal | |
 
 Security: binds 127.0.0.1; rejects any request whose Host is not localhost/127.0.0.1 on our port, and any state-changing request with a foreign Origin.

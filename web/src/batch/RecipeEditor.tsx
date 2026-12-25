@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, GripVertical, Plus, X } from 'lucide-react'
 import { ExportForm } from '../shell/ExportForm'
 import { FolderBrowser } from '../shell/FolderBrowser'
 import { BUILTIN_EXPORTS } from '../shell/exportRun'
+import { useLibrary } from '../state/library'
 import { LabelDots } from '../library/marks'
 import { defaultEdit, SECTIONS, type EditParams, type SectionKey } from '../types/edits'
 import type { FsListing, RecipeStep } from '../types/models'
@@ -19,11 +20,12 @@ export const changedSections = (e: EditParams): SectionKey[] => { const d = defa
 const pickSections = (e: EditParams, keys: SectionKey[]) => Object.fromEntries(keys.map((k) => [k, structuredClone(e[k])]))
 
 /** a settings step holding what was changed on a photo; things specific to that frame (crop, healing, masks) start unticked */
-export function stepsFromPhoto(e: EditParams): RecipeStep[] {
+export function stepsFromPhoto(e: EditParams, id: string): RecipeStep[] {
   const changed = changedSections(e)
   if (!changed.length) { toast.show('That photo has no edits yet', 'Edit it in Develop first, or add steps here.'); return [] }
   const on = changed.filter((k) => SECTIONS.find((s) => s.key === k)!.on)
-  return [{ type: 'settings', edit: pickSections(e, changed), sections: on.length ? on : changed }]
+  const p = useLibrary.getState().photos.get(id)
+  return [{ type: 'settings', edit: pickSections(e, changed), sections: on.length ? on : changed, ...(p && { size: { width: p.width, height: p.height } }) }]
 }
 
 const ADD: { type: RecipeStep['type']; label: string; make(): RecipeStep }[] = [
@@ -57,7 +59,7 @@ function Tune({ s, set, source }: { s: RecipeStep; set(x: RecipeStep): void; sou
       <Slider label="Strength" min={0} max={200} defaultValue={100} value={s.amount} onChange={(amount) => set({ ...s, amount })} format={(v) => `${v}%`} /></> }
     case 'settings': { const have = SECTIONS.filter((x) => (s.edit as any)[x.key] !== undefined); return <>
       <div className="cols">{have.map((x) => <Checkbox key={x.key} label={x.label} checked={s.sections.includes(x.key)} onChange={(v) => set({ ...s, sections: SECTIONS.map((y) => y.key).filter((k) => (k === x.key ? v : s.sections.includes(k))) })} />)}</div>
-      {source && <Button size="sm" onClick={async () => { const n = stepsFromPhoto(await currentEdit(source))[0]; if (n) set(n) }}>{`Take settings from ${nameOf(source)}`}</Button>}</> }
+      {source && <Button size="sm" onClick={async () => { const n = stepsFromPhoto(await currentEdit(source), source)[0]; if (n) set(n) }}>{`Take settings from ${nameOf(source)}`}</Button>}</> }
     case 'autoTone': return <Slider label="Strength" min={0} max={100} defaultValue={70} value={s.strength} onChange={(strength) => set({ ...s, strength })} format={(v) => `${v}%`} />
     case 'blemish': return <><Segmented label="What to remove" value={s.scope} onChange={(scope) => set({ ...s, scope })} options={[{ value: 'skin', label: 'Skin blemishes' }, { value: 'dust', label: 'Sensor dust' }, { value: 'all', label: 'Both' }]} />
       <Slider label="Sensitivity" min={0} max={100} defaultValue={50} value={s.sensitivity} onChange={(sensitivity) => set({ ...s, sensitivity })} format={(v) => String(v)} /></>
@@ -97,7 +99,7 @@ export function RecipeEditor({ draft, set, source, ids }: { draft: Draft; set(p:
       {!steps.length && <p className="hint0">Add the first step. They run from top to bottom on every photo.</p>}
       {steps.length > 1 && steps.some((s) => s.type === 'meta') && <p className="hint0">Ratings and keywords are always written first, so exported files carry them.</p>}
       <div className="add">{ADD.map((a) => <Button key={a.type} size="sm" icon={<Plus size={13} />} onClick={() => add(a.make())}>{a.label}</Button>)}
-        {source && <Button size="sm" icon={<Plus size={13} />} onClick={async () => { const n = stepsFromPhoto(await currentEdit(source))[0]; if (n) add(n) }}>Settings from this photo</Button>}</div>
+        {source && <Button size="sm" icon={<Plus size={13} />} onClick={async () => { const n = stepsFromPhoto(await currentEdit(source), source)[0]; if (n) add(n) }}>Settings from this photo</Button>}</div>
     </div>
   </div>
 }

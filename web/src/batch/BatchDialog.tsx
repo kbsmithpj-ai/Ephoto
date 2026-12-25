@@ -28,7 +28,7 @@ export function BatchDialog({ ids, start, onClose }: { ids: string[]; start?: 'n
   const list = useRef<HTMLDivElement>(null)
   const mine = useMemo(() => recipes.filter((r) => !r.builtin), [recipes]), stock = useMemo(() => recipes.filter((r) => r.builtin), [recipes])
 
-  const fromPhoto = async (id: string) => { try { const steps = stepsFromPhoto(await currentEdit(id)); setDraft({ ...blank(), name: '', steps }) } catch (e) { toast.error('Couldn’t read that photo’s edit', (e as Error).message) } }
+  const fromPhoto = async (id: string) => { try { const steps = stepsFromPhoto(await currentEdit(id), id); setDraft({ ...blank(), name: '', steps }) } catch (e) { toast.error('Couldn’t read that photo’s edit', (e as Error).message) } }
   useEffect(() => { void loadStyles(); if (start === 'fromPhoto' && ids[0]) void fromPhoto(ids[0]) }, [])
   useEffect(() => { setConfirming(false); (list.current?.querySelector('[aria-checked=true]') as HTMLElement | null)?.scrollIntoView({ block: 'nearest' }) }, [recipe?.id])
   useEffect(() => { if (!draft) (list.current?.querySelector('[aria-checked=true]') as HTMLElement | null)?.focus() }, [draft, loaded])

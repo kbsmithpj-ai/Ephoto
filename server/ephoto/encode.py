@@ -10,7 +10,9 @@ import os
 import re
 import secrets
 import struct
+import threading
 import zlib
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
@@ -477,6 +479,28 @@ def _reserve(folder: Path, stem: str, ext: str) -> Path:
             i += 1
 
 
+_runs: "OrderedDict[str, set[str]]" = OrderedDict()
+_runs_lock = threading.Lock()
+
+
+def _claim(run: str, folder: Path, stem: str, ext: str) -> Path:
+    """The first of name, name-2, name-3… that no other photo of this export run has used."""
+    first = folder / f"{stem}.{ext}"
+    if not run:
+        return first
+    with _runs_lock:
+        used = _runs.setdefault(run, set())
+        _runs.move_to_end(run)
+        while len(_runs) > 16:
+            _runs.popitem(last=False)
+        i, p = 1, first
+        while os.path.abspath(p).casefold() in used:
+            i += 1
+            p = folder / f"{stem}-{i}.{ext}"
+        used.add(os.path.abspath(p).casefold())
+        return p
+
+
 def export_image(pixels: np.ndarray, src_path: str, photo: dict, settings: dict, seq: int) -> dict:
     """Writes one finished picture; returns {path, bytes, skipped}."""
     px = np.asarray(pixels)
@@ -494,12 +518,16 @@ def export_image(pixels: np.ndarray, src_path: str, photo: dict, settings: dict,
     folder.mkdir(parents=True, exist_ok=True)
     stem, ext = file_stem(settings.get("naming") or "{name}", src_path, photo, settings, seq), _EXT[fmt]
     conflict = settings.get("conflict", "rename")
-    target = folder / f"{stem}.{ext}"
+    # photos of one export that share a name are numbered, whatever happens to files that were there before
+    target = _claim(str(settings.get("run") or ""), folder, stem, ext) if conflict != "rename" else folder / f"{stem}.{ext}"
     if conflict == "skip" and target.exists():
         return {"path": str(target), "bytes": target.stat().st_size, "skipped": True}
     reserved = None
     if conflict != "overwrite" or (target.exists() and _protected(target, src_path)):
         target = reserved = _reserve(folder, stem, ext)
+        with _runs_lock:
+            if (used := _runs.get(str(settings.get("run") or ""))) is not None:
+                used.add(os.path.abspath(target).casefold())
     tmp = folder / f".{target.name}.{secrets.token_hex(4)}.part"
     try:
         px = _watermark(px, settings.get("watermark") or {})

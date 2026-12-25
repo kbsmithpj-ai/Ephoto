@@ -31,7 +31,7 @@ export async function previewEdit(r: Pick<Recipe, 'steps' | 'base'>, id: string,
   for (let i = 0; i < upTo; i++) {
     const s = r.steps[i]
     if (s.type === 'preset') { const pr = presets.find((x) => x.id === s.presetId); if (pr) e = applyPreset(e, pr, s.amount) }
-    else if (s.type === 'settings') e = applySettings(e, s)
+    else if (s.type === 'settings') e = applySettings(e, s, p)
     else if (s.type === 'autoTone') e = applyAutoTone(e, (await analyze(id)).tone, s.strength)
     else if (s.type === 'autoWb') { const { wb } = await analyze(id); e = { ...e, wb: { mode: 'auto', temp: Math.round(wb.temp), tint: Math.round(wb.tint) } } }
     else if (s.type === 'autoStraighten') e = straighten(e, (await analyze(id)).straighten, turnedSize(p, e))
