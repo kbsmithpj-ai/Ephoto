@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Blend, Box, Brush, Circle, Cloud, Eye, EyeOff, FlipHorizontal2, Image, Minus, MoreHorizontal, Palette, Plus, ScanFace, Smile, Sun, User, X } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { useDevelop } from '../../state/develop'
+import { aiMaskCache, useDevelop } from '../../state/develop'
+import { aiMaskKey } from '../../engine/types'
 import type { LocalAdjust, Mask, MaskComponent, MaskShape } from '../../types/edits'
 import { LOCAL_ZERO, uid } from '../../types/edits'
 import { Button, IconButton, Slider, TextField, Toggle, useMenu, type MenuItem } from '../../ui/kit'
@@ -150,8 +151,18 @@ function ShapeOptions({ m, c }: { m: Mask; c: MaskComponent }) {
     <Slider label="To" value={Math.round(s.hi * 100)} min={0} max={100} defaultValue={100} track="linear-gradient(90deg,#000,#fff)" onChange={(v) => put({ hi: Math.max(v / 100, s.lo) })} onCommit={() => { dev().commit('Luminance range'); peek(700) }} />
     {pct('Softness', 'feather', s.feather, 20)}</div>
   if (s.type === 'color') return <div className="dv-shape">{pct('Range', 'tolerance', s.tolerance, 35, 1)}<Button size="sm" onClick={() => ui().set({ activeComponentId: c.id, drawing: { kind: 'color', maskId: m.id, op: c.op } })}>Pick another color</Button></div>
+  if (s.type === 'ai') return <AiHint shape={s} />
   return null
 }
+/** Says so when an automatic mask found nothing or is a guess, instead of leaving the user to notice. */
+function AiHint({ shape }: { shape: MaskShape & { type: 'ai' } }) {
+  const id = useDevelop((s) => s.photoId)
+  useSession((s) => s.busy.mask) // the mask arrives while this is on screen
+  const found = aiMaskCache.get(`${id}/${aiMaskKey(shape.kind, shape.point)}`), what = AI_NAME[shape.kind]
+  if (!found || found.confidence >= 0.6) return null
+  return <p className="dv-hint" role="status">{found.confidence < 0.1 ? `No clear ${what} found in this photo. A linear, radial or brush mask will work better.` : `This may not be the ${what}. Turn on Overlay (O) to check it, then use Add or Subtract to correct it.`}</p>
+}
+const AI_NAME: Record<string, string> = { sky: 'sky', subject: 'subject', background: 'background', skin: 'skin', face: 'face', object: 'object' }
 export function BrushOptions() {
   const b = useUi((s) => s.brush)
   return <>
