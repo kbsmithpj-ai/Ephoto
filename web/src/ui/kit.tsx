@@ -122,7 +122,7 @@ export type MenuItem = { label: string; keys?: string; onSelect?(): void; disabl
 /** Positioned menu. Use useMenu() for context menus and dropdowns. */
 export function Menu({ items, x, y, onClose }: { items: MenuItem[]; x: number; y: number; onClose(): void }) {
   const ref = useRef<HTMLDivElement>(null)
-  const [pos, setPos] = useState<CSSProperties>({ left: x, top: y, visibility: 'hidden' })
+  const [pos, setPos] = useState<CSSProperties>({ left: x, top: y, opacity: 0 })
   const [sub, setSub] = useState<{ i: number; x: number; y: number } | null>(null)
   useLayoutEffect(() => { const r = ref.current!.getBoundingClientRect(); setPos({ left: Math.max(4, Math.min(x, innerWidth - r.width - 6)), top: Math.max(4, Math.min(y, innerHeight - r.height - 6)) }); (ref.current!.querySelector('button:not(:disabled)') as HTMLElement)?.focus() }, [x, y])
   useEffect(() => {
