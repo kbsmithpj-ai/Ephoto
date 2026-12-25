@@ -98,7 +98,7 @@ export interface ExportSettings {
   sharpen: 'none' | 'screen' | 'print-matte' | 'print-glossy'; sharpenAmount: 'low' | 'standard' | 'high'
   /** folder path; '' = "Exports" subfolder beside the original */
   dest: string
-  /** tokens: {name} {seq} {date} {camera} {rating} {preset} */
+  /** tokens: {name} {seq} {date} {camera} {rating} */
   naming: string; conflict: 'rename' | 'overwrite' | 'skip'
   metadata: 'all' | 'copyright' | 'none'; stripGps: boolean
   watermark: { enabled: boolean; text: string; position: 'br' | 'bl' | 'tr' | 'tl' | 'center'; opacity: number; size: number }
