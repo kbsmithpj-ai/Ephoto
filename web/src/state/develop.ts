@@ -47,6 +47,8 @@ interface DevelopState {
   paste(): void
   /** write immediately (navigation / export) */
   flush(): Promise<void>
+  /** batch work just saved a new edit for this photo: show it here and drop any pending autosave of the old one. No-op for other photos */
+  replaceEdit(id: string, edit: EditParams, label: string): void
   set(p: Partial<Pick<DevelopState, 'activeMaskId' | 'activeHealId' | 'before' | 'compareSplit' | 'clipping'>>): void
 }
 
@@ -130,6 +132,14 @@ export const useDevelop = create<DevelopState>((set, get) => {
         useLibrary.getState().upsert([await api.putEdit(d.id, saved)])
         renderPool.thumb(d.id, d.edit)
       } catch (e) { dirty ??= d; toast.error('Edit not saved yet', (e as Error).message + ' Ephoto will try again on your next change.') }
+    },
+    replaceEdit(id, edit, label) {
+      if (get().photoId !== id) return
+      clearTimeout(timer)
+      if (dirty?.id === id) dirty = null
+      if (!get().info) { set({ photoId: null }); return void get().open(id) } // still loading the old edit: start over
+      const h = [...get().history.slice(0, get().index + 1), { label, edit, at: Date.now() }].slice(-200)
+      set({ edit, history: h, index: h.length - 1 })
     },
     set(p) { set(p) },
   }

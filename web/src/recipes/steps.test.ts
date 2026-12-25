@@ -1,0 +1,92 @@
+import { describe, expect, it } from 'vitest'
+import { defaultEdit, mergeEdit, type CropRect } from '../types/edits'
+import { addSpots, applyAutoTone, applySettings, cropTo, freshBase, insidePhoto, matchDeltas, straighten, turnedSize, type Size } from './steps'
+
+const P: Size = { w: 6000, h: 4000 }
+const corners = (c: CropRect, p: Size) => {
+  const t = (c.angle * Math.PI) / 180
+  return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => { const x = (a * c.w * p.w) / 2, y = (b * c.h * p.h) / 2; return [c.cx * p.w + x * Math.cos(t) + y * Math.sin(t), c.cy * p.h - x * Math.sin(t) + y * Math.cos(t)] })
+}
+const onPhoto = (c: CropRect, p: Size) => corners(c, p).every(([x, y]) => x >= -0.01 && y >= -0.01 && x <= p.w + 0.01 && y <= p.h + 0.01)
+
+describe('straighten', () => {
+  it('crops just enough to hide empty corners, for either direction and shape', () => {
+    for (const p of [P, { w: 4000, h: 6000 }]) for (const angle of [-6, -1.2, 0.8, 9]) {
+      const c = straighten(defaultEdit(), { angle, confidence: 0.9 }, p).crop!
+      expect(c.angle).toBe(angle); expect(onPhoto(c, p)).toBe(true)
+      expect((c.w * p.w) / (c.h * p.h)).toBeCloseTo(p.w / p.h)
+      expect(onPhoto({ ...c, w: c.w * 1.01, h: c.h * 1.01 }, p)).toBe(false)
+    }
+  })
+  it('ignores weak, tiny or implausible measurements and hand-straightened photos', () => {
+    const e = defaultEdit()
+    expect(straighten(e, { angle: 3, confidence: 0.3 }, P)).toBe(e)
+    expect(straighten(e, { angle: 0.1, confidence: 1 }, P)).toBe(e)
+    expect(straighten(e, { angle: 30, confidence: 1 }, P)).toBe(e)
+    expect(straighten(e, { angle: NaN, confidence: NaN }, P)).toBe(e)
+    const h = { ...e, crop: { cx: 0.5, cy: 0.5, w: 0.9, h: 0.9, angle: 1, aspect: null } }
+    expect(straighten(h, { angle: 3, confidence: 1 }, P)).toBe(h)
+  })
+  it('keeps an off-centre crop on the photo', () => {
+    const c = insidePhoto({ cx: 0.8, cy: 0.3, w: 0.4, h: 0.6, angle: 5, aspect: null }, P)
+    expect(onPhoto(c, P)).toBe(true); expect(c.cx).toBe(0.8)
+  })
+})
+
+describe('crop', () => {
+  it('turns the ratio for upright photos', () => {
+    const l = cropTo(defaultEdit(), 0.8, P).crop!, u = cropTo(defaultEdit(), 1.25, { w: 4000, h: 6000 }).crop!
+    expect((l.w * 6000) / (l.h * 4000)).toBeCloseTo(1.25); expect(l.h).toBe(1); expect(l.aspect).toBe(1.25)
+    expect((u.w * 4000) / (u.h * 6000)).toBeCloseTo(0.8); expect(u.w).toBe(1); expect(u).toMatchObject({ cx: 0.5, cy: 0.5 })
+  })
+  it('works on top of straightening, existing crops and quarter turns', () => {
+    const s = cropTo(straighten(defaultEdit(), { angle: 4, confidence: 1 }, P), 1, P).crop!
+    expect(onPhoto(s, P)).toBe(true); expect(s.w * 6000).toBeCloseTo(s.h * 4000); expect(s.angle).toBe(4)
+    const e = mergeEdit(defaultEdit(), { crop: { cx: 0.25, cy: 0.5, w: 0.4, h: 1, angle: 0, aspect: null } })
+    const c = cropTo(e, 1.5, P).crop!
+    expect(c.w).toBeLessThanOrEqual(0.4 + 1e-9); expect(c.cx).toBe(0.25); expect((c.w * 6000) / (c.h * 4000)).toBeCloseTo(2 / 3)
+    expect(turnedSize({ width: 6000, height: 4000 }, mergeEdit(defaultEdit(), { orient: { turns: 1 } }))).toEqual({ w: 4000, h: 6000 })
+  })
+})
+
+describe('tone', () => {
+  it('scales auto tone and ignores junk', () => {
+    const t = applyAutoTone(defaultEdit(), { exposure: 1, highlights: -40, shadows: NaN, bogus: 5 } as any, 50).basic
+    expect(t).toMatchObject({ exposure: 0.5, highlights: -20, shadows: 0 }); expect(t).not.toHaveProperty('bogus')
+    expect(applyAutoTone(defaultEdit(), { exposure: 9 }, 100).basic.exposure).toBe(5)
+  })
+  it('matches to the group median within limits', () => {
+    expect(matchDeltas([-3, -2, -1])).toEqual([1, 0, -1])
+    expect(matchDeltas([-9, -2, -2, -2])).toEqual([1.5, 0, 0, 0])
+    expect(matchDeltas([-2, NaN, -1])).toEqual([0.5, 0, -0.5])
+    expect(matchDeltas([-4])).toEqual([0])
+  })
+})
+
+describe('settings and base', () => {
+  it('only listed sections apply', () => {
+    const e = applySettings(defaultEdit(), { type: 'settings', sections: ['basic'], edit: { basic: { contrast: 9 }, effects: { fade: 50 } } })
+    expect(e.basic.contrast).toBe(9); expect(e.basic.exposure).toBe(0); expect(e.effects.fade).toBe(0)
+  })
+  it('fresh keeps framing and retouching', () => {
+    const e = mergeEdit(defaultEdit(), { basic: { contrast: 50 }, orient: { turns: 1 }, crop: { cx: 0.5, cy: 0.5, w: 0.5, h: 0.5, angle: 0, aspect: null }, heals: [{ id: 'a' }] as any })
+    const f = freshBase(e)
+    expect(f.basic.contrast).toBe(0); expect(f.crop).toEqual(e.crop); expect(f.heals).toEqual(e.heals); expect(f.orient.turns).toBe(1)
+  })
+})
+
+describe('blemishes', () => {
+  const photo = { width: 6000, height: 4000 }
+  const spot = (x: number, y: number, r = 0.004, score = 0.8) => ({ x, y, r, score, kind: 'skin' as const })
+  it('adds automatic heals once, also on a second run', () => {
+    const a = addSpots(defaultEdit(), [spot(0.2, 0.2), spot(0.6, 0.5), spot(0.6005, 0.5)], photo)
+    expect(a.heals).toHaveLength(2)
+    expect(a.heals[0]).toMatchObject({ mode: 'heal', origin: 'auto', source: null, enabled: true, shape: { type: 'spot' } })
+    expect(addSpots(a, [spot(0.2, 0.2), spot(0.6, 0.5)], photo)).toBe(a)
+  })
+  it('respects brushed heals', () => {
+    const e = mergeEdit(defaultEdit(), { heals: [{ id: 's', shape: { type: 'stroke', pts: [[0.1, 0.1], [0.5, 0.1]], r: 0.01 } }] as any })
+    expect(addSpots(e, [spot(0.3, 0.1)], photo)).toBe(e)
+    expect(addSpots(e, [spot(0.3, 0.2)], photo).heals).toHaveLength(2)
+  })
+})

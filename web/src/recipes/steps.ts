@@ -1,0 +1,87 @@
+/** Pure building blocks for recipes: what each step does to one edit. No network, no stores. */
+import type { CropRect, EditParams, HealOp } from '../types/edits'
+import { copySections, defaultEdit, mergeEdit, uid } from '../types/edits'
+import type { AnalyzeResult, BlemishCandidate, Photo, RecipeStep } from '../types/models'
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
+const tidy = (v: number, d = 100) => Math.round(v * d) / d || 0
+
+/** 'fresh' recipes start over but never lose framing or retouching. Rotation and perspective stay too: the crop is drawn on top of them. */
+export const freshBase = (e: EditParams): EditParams => copySections(defaultEdit(), e, ['crop', 'heals', 'masks', 'orient', 'transform'])
+
+export function applySettings(e: EditParams, s: Extract<RecipeStep, { type: 'settings' }>): EditParams {
+  const pick: any = {}
+  for (const k of s.sections) if (s.edit[k] !== undefined) pick[k] = s.edit[k]
+  return mergeEdit(e, pick)
+}
+
+/** Move the Light sliders toward the automatic values. On an unedited photo strength 50 is half the correction. */
+export function applyAutoTone(e: EditParams, tone: AnalyzeResult['tone'], strength: number): EditParams {
+  const a = clamp(strength, 0, 100) / 100, basic: any = { ...e.basic }
+  for (const [k, v] of Object.entries(tone)) if (typeof v === 'number' && Number.isFinite(v) && k in basic) {
+    const lim = k === 'exposure' ? 5 : 100
+    basic[k] = tidy(clamp(basic[k] + (v - basic[k]) * a, -lim, lim))
+  }
+  return { ...e, basic }
+}
+
+export const median = (v: number[]): number => { const s = [...v].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2 }
+export const MATCH_LIMIT = 1.5
+/** Exposure change for each photo so its middle brightness meets the group's. Input: median brightness (EV) including the edit so far. */
+export function matchDeltas(ev: number[]): number[] {
+  const ok = ev.filter(Number.isFinite)
+  if (ok.length < 2) return ev.map(() => 0)
+  const target = median(ok)
+  return ev.map((v) => (Number.isFinite(v) ? tidy(clamp(target - v, -MATCH_LIMIT, MATCH_LIMIT)) : 0))
+}
+
+// ---- crop. Everything is computed in pixels of the photo after quarter turns.
+export interface Size { w: number; h: number }
+export const turnedSize = (p: Pick<Photo, 'width' | 'height'>, e: EditParams): Size => (e.orient.turns % 2 ? { w: p.height, h: p.width } : { w: p.width, h: p.height })
+
+/** Shrink a crop about its own centre until its rotated corners are all on the photo. */
+export function insidePhoto(c: CropRect, p: Size): CropRect {
+  const t = (Math.abs(c.angle) * Math.PI) / 180, cos = Math.cos(t), sin = Math.sin(t)
+  const cx = clamp(c.cx, 0.02, 0.98), cy = clamp(c.cy, 0.02, 0.98), hw = (c.w * p.w) / 2, hh = (c.h * p.h) / 2
+  const roomX = Math.min(cx, 1 - cx) * p.w, roomY = Math.min(cy, 1 - cy) * p.h
+  const k = Math.min(1, roomX / (hw * cos + hh * sin), roomY / (hw * sin + hh * cos))
+  return { ...c, cx, cy, w: c.w * k, h: c.h * k }
+}
+const FULL: CropRect = { cx: 0.5, cy: 0.5, w: 1, h: 1, angle: 0, aspect: null }
+
+export const STRAIGHTEN_CONFIDENCE = 0.5
+/** Level the horizon when the measurement is trustworthy. A photo someone already straightened is left alone. */
+export function straighten(e: EditParams, s: AnalyzeResult['straighten'], p: Size): EditParams {
+  if (!(s.confidence >= STRAIGHTEN_CONFIDENCE) || Math.abs(s.angle) < 0.15 || Math.abs(s.angle) > 15 || (e.crop && Math.abs(e.crop.angle) > 0.01)) return e
+  return { ...e, crop: insidePhoto({ ...(e.crop ?? FULL), angle: tidy(s.angle) }, p) }
+}
+/** Centred crop to a ratio. Upright photos get the ratio turned on its side; an existing crop is only ever tightened. */
+export function cropTo(e: EditParams, ratio: number, p: Size): EditParams {
+  if (!(ratio > 0)) return e
+  const c = e.crop ?? FULL, w = c.w * p.w, h = c.h * p.h
+  const aspect = h > w ? Math.min(ratio, 1 / ratio) : Math.max(ratio, 1 / ratio)
+  const nw = Math.min(w, h * aspect), nh = nw / aspect
+  return { ...e, crop: insidePhoto({ ...c, w: nw / p.w, h: nh / p.h, aspect }, p) }
+}
+
+/** Turn detected spots into heals, skipping any already covered by an existing heal. */
+export function addSpots(e: EditParams, spots: BlemishCandidate[], photo: Pick<Photo, 'width' | 'height'>): EditParams {
+  const L = Math.max(photo.width, photo.height), sx = photo.width / L, sy = photo.height / L
+  const dist = (ax: number, ay: number, bx: number, by: number) => Math.hypot((ax - bx) * sx, (ay - by) * sy)
+  const covered = (x: number, y: number, r: number, h: HealOp): boolean => {
+    const s = h.shape
+    if (s.type === 'spot') return dist(x, y, s.x, s.y) < Math.max(s.r, r)
+    return s.pts.some(([px, py], i) => {
+      if (!i) return dist(x, y, px, py) < Math.max(s.r, r)
+      const [qx, qy] = s.pts[i - 1], dx = (px - qx) * sx, dy = (py - qy) * sy, n = dx * dx + dy * dy
+      const t = n ? clamp((((x - qx) * sx) * dx + ((y - qy) * sy) * dy) / n, 0, 1) : 0
+      return dist(x, y, qx + (px - qx) * t, qy + (py - qy) * t) < Math.max(s.r, r)
+    })
+  }
+  const heals = [...e.heals]
+  for (const s of [...spots].sort((a, b) => b.score - a.score)) {
+    if (![s.x, s.y, s.r].every(Number.isFinite) || heals.some((h) => covered(s.x, s.y, s.r, h))) continue
+    heals.push({ id: uid(), mode: 'heal', shape: { type: 'spot', x: s.x, y: s.y, r: s.r * 1.15 }, source: null, feather: 0.35, opacity: 1, seed: 0, origin: 'auto', enabled: true })
+  }
+  return heals.length === e.heals.length ? e : { ...e, heals }
+}
