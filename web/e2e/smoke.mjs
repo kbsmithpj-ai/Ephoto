@@ -68,6 +68,7 @@ try {
   let id
   const saved = async () => { await page.keyboard.press('Control+s'); await sleep(250); return (await j(`/api/photos/${id}/edit`)).edit }
   const slider = async (label, steps) => { const s = page.getByRole('slider', { name: label, exact: true }).first(); await s.scrollIntoViewIfNeeded(); await s.focus(); for (let i = 0; i < Math.abs(steps); i++) await page.keyboard.press(steps > 0 ? 'Shift+ArrowRight' : 'Shift+ArrowLeft'); await page.evaluate(() => document.activeElement?.blur()) }
+  const openSections = async () => { for (let i = 0; i < 20; i++) { const h = page.locator('.dv .sec-h[aria-expanded=false]').first(); if (!(await h.count())) break; await h.click() } }
   const resetAll = async () => { await page.keyboard.press('Control+Shift+r'); await sleep(300) }
   const at = async (fx, fy) => { const b = await canvas.boundingBox(); return [b.x + b.width * fx, b.y + b.height * fy] }
   const drag = async (a, b) => { const p = await at(...a), q = await at(...b); await page.mouse.move(...p); await page.mouse.down(); await page.mouse.move((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, { steps: 5 }); await page.mouse.move(...q, { steps: 5 }); await page.mouse.up(); await sleep(250) }
@@ -101,7 +102,7 @@ try {
   })
   await check('undo returns the original picture', async () => { for (let i = 0; i < 12; i++) await page.keyboard.press('Control+z'); await sleep(500); const e = await saved(); assert(!e, 'edit still stored') })
   await check('every slider in the right panel moves without errors', async () => {
-    for (let i = 0; i < 20; i++) { const h = page.locator('.dv .sec-h[aria-expanded=false]').first(); if (!(await h.count())) break; await h.click() }
+    await openSections()
     const names = await page.locator('.dv [role=slider]').evaluateAll((els) => els.filter((e) => e.tabIndex === 0).map((_, i) => i)), before = errors.length
     for (const i of names) { const s = page.locator('.dv [role=slider][tabindex="0"]').nth(i); await s.focus(); await page.keyboard.press('Shift+ArrowRight') }
     await page.evaluate(() => document.activeElement?.blur()); await sleep(900); await shot('04-all-sliders'); assert(errors.length === before, errors.slice(before).join(' | ')); await resetAll(); return names.length + ' sliders'
@@ -122,17 +123,17 @@ try {
     assert(a > 0 && b < a && b > 0, `${a} -> ${b}`); await resetAll(); return `${a} -> ${b}`
   })
   await check('one-click heal, then drag its source', async () => {
-    await tool('Heal'); const p = await at(0.25, 0.2); await page.mouse.click(...p); const e = await until('heal', async () => { const x = await saved(); return x?.heals[0]?.source && x }, 30000)
+    await resetAll(); await tool('Heal'); const p = await at(0.25, 0.2); await page.mouse.click(...p); const e = await until('heal', async () => { const x = await saved(); return x?.heals[0]?.source && x }, 30000)
     const h = e.heals[0]; await sleep(500); await shot('06-heal')
     const b = await canvas.boundingBox(), r = first.height / first.width, L = Math.max(1, r)
     const src = [p[0] + h.source.dx * b.width, p[1] + h.source.dy * b.height]; void L
     await page.mouse.move(...src); await page.mouse.down(); await page.mouse.move(src[0] + 20, src[1] + 30, { steps: 6 }); await page.mouse.up(); await sleep(900); const m = (await saved()).heals
     assert(m.length === 1, 'dragging made another heal'); assert(Math.abs(m[0].source.dy - h.source.dy) > 0.005, 'source did not move'); return `source ${JSON.stringify(h.source)}`
   })
-  await check('heal survives perspective correction', async () => { await tool('Edit'); await slider('Vertical', 3); await sleep(1200); await shot('07-heal-perspective'); assert((await saved()).heals.length === 1 && (await saved()).transform.vertical, 'lost'); await resetAll() })
-  await check('erase object fills a brushed area', async () => { await tool('Heal'); await page.getByRole('radio', { name: 'Erase object' }).click(); const a = await look(); await drag([0.55, 0.3], [0.68, 0.32]); await until('fill', async () => (await saved())?.heals.length === 1); await sleep(6000); const b = await look(); await shot('08-erase'); assert(diff(a, b) > 0.05, 'no change'); await resetAll() })
+  await check('heal survives perspective correction', async () => { await tool('Edit'); await openSections(); await slider('Vertical', 3); await sleep(1200); await shot('07-heal-perspective'); assert((await saved()).heals.length === 1 && (await saved()).transform.vertical, 'lost'); await resetAll() })
+  await check('erase object fills a brushed area', async () => { await resetAll(); await tool('Heal'); await page.getByRole('radio', { name: 'Erase object' }).click(); const a = await look(); await drag([0.55, 0.3], [0.68, 0.32]); await until('fill', async () => (await saved())?.heals.length === 1); await sleep(6000); const b = await look(); await shot('08-erase'); assert(diff(a, b) > 0.05, 'no change'); await resetAll() })
   await check('finds blemishes, filters by sensitivity, erases them', async () => {
-    await tool('Heal'); const t = Date.now(); await page.getByRole('radio', { name: 'All', exact: true }).click(); await page.locator('.dv').getByRole('button', { name: /^Find / }).first().click()
+    await resetAll(); await tool('Heal'); const t = Date.now(); await page.getByRole('radio', { name: 'All', exact: true }).click(); await page.locator('.dv').getByRole('button', { name: /^Find / }).first().click()
     const s = page.getByRole('slider', { name: 'Sensitivity', exact: true }); await s.waitFor({ timeout: 60000 }); const ms = Date.now() - t; await s.focus(); await page.keyboard.press('End'); await sleep(400); await shot('08b-found')
     const go = page.locator('.dv').getByRole('button', { name: /^Erase \d+/ }).first(); assert(await go.count(), 'nothing found at full sensitivity'); const label = await go.innerText(); await go.click()
     const e = await until('heals', async () => { const x = await saved(); return x?.heals.length && x }); assert(e.heals.every((h) => h.origin === 'auto') && e.heals.length === Number(label.match(/\d+/)[0]), `${label} made ${e.heals.length}`); await sleep(3000); await shot('08c-erased'); await resetAll(); return `${label}, search ${ms} ms`
