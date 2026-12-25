@@ -6,6 +6,7 @@ Binary container **EPH1**: `'EPH1' | u32le jsonLen | json utf-8 | zero pad to mu
 | Route | Notes |
 |---|---|
 | GET /api/config · PATCH /api/settings · POST /api/cache/clear | |
+| GET /api/models · POST /api/models/{name}/download · DELETE /api/models/{name} | optional AI add-ons; download returns a Job |
 | GET /api/photos · PATCH /api/photos `{ids,set}` · POST /api/photos/remove | PATCH returns updated Photos |
 | POST /api/photos/{id}/copy · /locate · /reveal | virtual copy shares the original's pixels, has own edit/meta |
 | GET /api/photos/{id}/info | PhotoInfo |

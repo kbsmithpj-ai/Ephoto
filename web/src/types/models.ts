@@ -139,3 +139,5 @@ export interface Snapshot { id: string; photoId: string; name: string; createdAt
 export interface FsEntry { name: string; path: string; isDir: boolean; photoCount: number }
 export interface FsListing { path: string; parent: string | null; entries: FsEntry[]; places: { name: string; path: string; kind: 'home' | 'pictures' | 'volume' | 'desktop' | 'camera' | 'downloads' }[]; photoCount: number }
 export interface AppConfig { version: string; platform: string; dataDir: string; cacheBytes: number; cacheLimitBytes: number; ai: { subject: boolean; face: boolean; inpaint: boolean }; settings: Record<string, any> }
+/** Neural-net add-ons. Bundled ones ship with the app; the rest download only when asked. */
+export interface ModelAddon { name: string; title: string; purpose: 'subject' | 'face' | 'object' | 'inpaint'; licence: string; bytes: number; bundled: boolean; installed: boolean; downloading: boolean }

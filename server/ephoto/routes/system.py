@@ -118,3 +118,41 @@ async def events(request: Request) -> StreamingResponse:
         finally:
             s.bus.unsubscribe(q)
     return StreamingResponse(stream(), media_type="text/event-stream", headers={"cache-control": "no-cache, no-transform", "x-accel-buffering": "no"})
+
+
+# ---- optional models: only ever downloaded when the person asks
+@router.get("/models")
+def models() -> JSONBytes:
+    from ..retouch import modelstore
+    return JSONBytes(modelstore.model_status())
+
+
+@router.post("/models/{name}/download")
+def download_model(request: Request, name: str) -> JSONBytes:
+    from ..retouch import modelstore
+    m = next((x for x in modelstore.model_status() if x["name"] == name), None)
+    if m is None:
+        raise UserError("Ephoto doesn’t know that add-on.", 404)
+    s = svc(request)
+
+    def work(job: Any) -> None:
+        def progress(done: int, total: int) -> bool:
+            job.update(done=done, total=total)
+            return not job.cancelled
+        try:
+            modelstore.download_model(name, progress)
+        except (RuntimeError, ValueError) as e:
+            job.check()
+            raise UserError(str(e)) from e
+        except OSError as e:
+            raise UserError(f"“{m['title']}” couldn’t be downloaded. Check the internet connection and try again.") from e
+    return JSONBytes(s.jobs.start("model", f"Downloading {m['title']}", m["bytes"], work).to_dict())
+
+
+@router.delete("/models/{name}")
+def remove_model(name: str) -> dict:
+    from ..retouch import modelstore
+    if not any(x["name"] == name for x in modelstore.model_status()):
+        raise UserError("Ephoto doesn’t know that add-on.", 404)
+    modelstore.remove_model(name)
+    return OK

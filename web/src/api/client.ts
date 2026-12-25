@@ -1,6 +1,6 @@
 /** Typed client for the local server. docs/API.md is the matching spec. Works in window and worker. */
 import type {
-  AiMask, AnalyzeResult, AppConfig, BlemishCandidate, Collection, ExportSettings, FsListing, HealPatch, HealResult, Job, Photo,
+  AiMask, AnalyzeResult, AppConfig, BlemishCandidate, Collection, ExportSettings, FsListing, HealPatch, HealResult, Job, ModelAddon, Photo,
   PhotoInfo, PixelLevel, PixelSource, Preset, Recipe, Snapshot,
 } from '../types/models'
 import type { AiMaskKind, EditParams, HealOp } from '../types/edits'
@@ -37,6 +37,11 @@ export const api = {
   config: () => get<AppConfig>('/config'),
   saveSettings: (s: Record<string, unknown>) => send<{ ok: true }>('PATCH', '/settings', s),
   clearCache: () => send<{ ok: true }>('POST', '/cache/clear'),
+
+  models: () => get<ModelAddon[]>('/models'),
+  /** progress arrives as a job (kind 'model', done/total in bytes) */
+  downloadModel: (name: string) => send<Job>('POST', `/models/${name}/download`),
+  removeModel: (name: string) => send<{ ok: true }>('DELETE', `/models/${name}`),
 
   // ---- library
   photos: () => get<Photo[]>('/photos'),
