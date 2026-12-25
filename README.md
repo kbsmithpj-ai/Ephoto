@@ -25,7 +25,7 @@ Ephoto opens in its own window. Use **Chrome or Edge** for the best speed; it fa
 | Remove all blemishes | `Q` → **Find skin blemishes** or **Sensor dust** → check the circles → **Erase** |
 | Remove a larger object | `Q` → **Erase object** → brush over it |
 | Edit only part of a photo | **Mask**: subject, sky, skin, object, brush, gradient, brightness or color |
-| Edit a whole group at once | Select the photos and press `Shift+R` → choose a recipe → **Apply**. Undo restores every photo |
+| Edit a whole group at once | Select the photos and press `Shift+R` → choose a recipe → **Apply**. Undo puts them back, except photos you have edited since |
 | Make my own recipe | Edit one photo, right-click it → **New recipe from this edit** |
 | Copy one photo's settings to others | Select them all, click the finished one so it is highlighted → **Sync settings** |
 | Export | Select photos → **Export** |
