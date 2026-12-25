@@ -120,8 +120,8 @@ export function Dialog({ title, onClose, children, footer, width = 520 }: { titl
 
 export type MenuItem = { label: string; keys?: string; onSelect?(): void; disabled?: boolean; danger?: boolean; checked?: boolean; children?: MenuItem[] } | 'sep'
 /** Positioned menu. Use useMenu() for context menus and dropdowns. */
-export function Menu({ items, x, y, onClose }: { items: MenuItem[]; x: number; y: number; onClose(): void }) {
-  const ref = useRef<HTMLDivElement>(null)
+export function Menu({ items, x, y, onClose, onBack }: { items: MenuItem[]; x: number; y: number; onClose(): void; onBack?(): void }) {
+  const ref = useRef<HTMLDivElement>(null), from = useRef(document.activeElement as HTMLElement | null)
   const [pos, setPos] = useState<CSSProperties>({ left: x, top: y, opacity: 0 })
   const [sub, setSub] = useState<{ i: number; x: number; y: number } | null>(null)
   useLayoutEffect(() => { const r = ref.current!.getBoundingClientRect(); setPos({ left: Math.max(4, Math.min(x, innerWidth - r.width - 6)), top: Math.max(4, Math.min(y, innerHeight - r.height - 6)) }); (ref.current!.querySelector('button:not(:disabled)') as HTMLElement)?.focus() }, [x, y])
@@ -130,11 +130,15 @@ export function Menu({ items, x, y, onClose }: { items: MenuItem[]; x: number; y
     addEventListener('pointerdown', out, true); addEventListener('blur', onClose)
     return () => { removeEventListener('pointerdown', out, true); removeEventListener('blur', onClose) }
   }, [onClose])
+  const openSub = (i: number) => { const r = ref.current!.children[i].getBoundingClientRect(); setSub({ i, x: r.right - 2, y: r.top - 5 }) }
   const key = (e: React.KeyboardEvent) => {
     e.stopPropagation()
+    const at = [...ref.current!.children].indexOf(document.activeElement!), it = items[at]
     const bs = [...ref.current!.querySelectorAll<HTMLButtonElement>(':scope > button:not(:disabled)')], i = bs.indexOf(document.activeElement as HTMLButtonElement)
     if (e.key === 'ArrowDown') bs[(i + 1) % bs.length]?.focus(); else if (e.key === 'ArrowUp') bs[(i - 1 + bs.length) % bs.length]?.focus()
-    else if (e.key === 'Escape') onClose(); else return
+    else if (e.key === 'ArrowRight' && it && it !== 'sep' && it.children) openSub(at)
+    else if ((e.key === 'ArrowLeft' || e.key === 'Escape') && onBack) onBack()
+    else if (e.key === 'Escape') { onClose(); from.current?.focus() } else return
     e.preventDefault()
   }
   return createPortal(<>
@@ -145,7 +149,7 @@ export function Menu({ items, x, y, onClose }: { items: MenuItem[]; x: number; y
           onClick={(e) => { if (it.children) { const r = e.currentTarget.getBoundingClientRect(); setSub({ i, x: r.right - 2, y: r.top - 5 }) } else { onClose(); it.onSelect?.() } }}>
           <span className="menu-c">{it.checked && <Check size={13} />}</span><span>{it.label}</span><kbd>{it.children ? '›' : it.keys}</kbd></button>)}
     </div>
-    {sub && <Menu items={(items[sub.i] as any).children} x={sub.x} y={sub.y} onClose={onClose} />}
+    {sub && <Menu items={(items[sub.i] as any).children} x={sub.x} y={sub.y} onClose={onClose} onBack={() => { setSub(null); (ref.current!.children[sub.i] as HTMLElement).focus() }} />}
   </>, document.body)
 }
 export function useMenu() {
