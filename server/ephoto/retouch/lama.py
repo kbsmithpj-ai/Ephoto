@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from . import modelstore
-from ._img import membrane
+from ._img import dilate, smooth_over
 
 N = 512
 _lock = threading.Lock()  # one large run at a time: memory
@@ -24,28 +24,23 @@ def wanted(r, long_edge):
 def structure(I, hole):
     """Log image + unknown cells -> log image with the unknown cells painted in, or None."""
     s = modelstore.session("lama")
-    if s is None:
+    known = ~hole
+    if s is None or known.sum() < 50:
         return None
     h, w = hole.shape
-    known = ~hole
-    if known.sum() < 50:
-        return None
     lo, hi = np.percentile(I[known], (0.5, 99.5))
     hi = max(hi, lo + 1.5)
     k = N / max(h, w)
     nh, nw = max(8, round(h * k)), max(8, round(w * k))
+    fit = lambda a: cv2.resize(a, (nw, nh), interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_LINEAR)
     # hide the object before scaling so its colours cannot leak past the mask
-    J = np.where(hole[..., None], membrane(I * known[..., None], known.astype(np.float32), 3.0), I).astype(np.float32)
-    x = cv2.resize(J, (nw, nh), interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_LINEAR)
-    m = cv2.resize(hole.astype(np.float32), (nw, nh), interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_LINEAR) > 0.05
-    m = cv2.dilate(m.astype(np.uint8), np.ones((3, 3), np.uint8))
-    x = np.clip((x - lo) / (hi - lo), 0, 1)[..., ::-1]
+    x = np.clip((fit(smooth_over(I, hole, known.astype(np.float32))) - lo) / (hi - lo), 0, 1)[..., ::-1]
     x = cv2.copyMakeBorder(x, 0, N - nh, 0, N - nw, cv2.BORDER_REFLECT)
-    m = cv2.copyMakeBorder(m, 0, N - nh, 0, N - nw, cv2.BORDER_CONSTANT, value=0)
+    m = cv2.copyMakeBorder(dilate(fit(hole.astype(np.float32)) > 0.05, 3).astype(np.float32), 0, N - nh, 0, N - nw, cv2.BORDER_CONSTANT)
     names = {i.name for i in s.get_inputs()}
     with _lock:
         y = s.run(None, {("image" if "image" in names else s.get_inputs()[0].name): x.transpose(2, 0, 1)[None].astype(np.float32),
-                         ("mask" if "mask" in names else s.get_inputs()[1].name): m[None, None].astype(np.float32)})[0][0]
+                         ("mask" if "mask" in names else s.get_inputs()[1].name): m[None, None]})[0][0]
     y = y.transpose(1, 2, 0)[:nh, :nw, ::-1].astype(np.float32) / 255 * (hi - lo) + lo
     y = cv2.resize(y, (w, h), interpolation=cv2.INTER_AREA if k > 1 else cv2.INTER_CUBIC)
     return np.where(hole[..., None], y, I).astype(np.float32)

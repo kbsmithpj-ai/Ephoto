@@ -1,19 +1,20 @@
 import { useEffect, useState } from 'react'
 import { CircleHelp, FolderPlus, Search, Settings2, Upload, X } from 'lucide-react'
-import { useLibrary } from '../state/library'
+import { useLib, useLibrary } from '../state/library'
 import { Button, IconButton } from '../ui/kit'
 import { openExport, openImport, openSettings, openShortcuts } from './dialogs'
 import { Jobs } from './Jobs'
 import { goDevelop, goGrid } from './nav'
 
 function SearchBox() {
-  const text = useLibrary((s) => s.filter.text), set = useLibrary((s) => s.setFilter)
+  const { filter: { text }, setFilter: set } = useLib('filter', 'setFilter')
   const [v, setV] = useState(text)
   useEffect(() => setV(text), [text])
   useEffect(() => { if (v === text) return; const t = setTimeout(() => set({ text: v }), 120); return () => clearTimeout(t) }, [v])
+  const clear = () => { setV(''); set({ text: '' }) }
   return <div className="search"><Search size={14} /><input id="search" type="text" aria-label="Search photos" placeholder="Search names, keywords, lenses" value={v} spellCheck={false} onChange={(e) => setV(e.target.value)}
-    onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape') { set({ text: '' }); setV(''); e.currentTarget.blur() } else if (e.key === 'Enter') { set({ text: v }); e.currentTarget.blur() } }} />
-    {v ? <button type="button" aria-label="Clear search" onClick={() => { setV(''); set({ text: '' }) }}><X size={13} /></button> : <kbd>/</kbd>}</div>
+    onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape') { clear(); e.currentTarget.blur() } else if (e.key === 'Enter') { set({ text: v }); e.currentTarget.blur() } }} />
+    {v ? <button type="button" aria-label="Clear search" onClick={clear}><X size={13} /></button> : <kbd>/</kbd>}</div>
 }
 
 export function TopBar() {

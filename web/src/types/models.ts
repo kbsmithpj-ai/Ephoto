@@ -1,4 +1,4 @@
-import type { DeepPartial, EditParams, SectionKey } from './edits'
+import type { DeepPartial, EditParams, HealSource, SectionKey } from './edits'
 
 export type Flag = 'pick' | 'reject' | null
 export type ColorLabel = 'red' | 'yellow' | 'green' | 'blue' | 'purple' | null
@@ -70,7 +70,7 @@ export interface PixelSource { level: PixelLevel; width: number; height: number;
 
 /** Healed rectangle; RGBA half floats (premultiplied = NO; a = blend weight) in the pixel grid of `level`. */
 export interface HealPatch { opId: string; x: number; y: number; w: number; h: number; data: Uint16Array }
-export interface HealResult { level: PixelLevel; patches: HealPatch[]; /** sources the server chose */ sources: Record<string, { dx: number; dy: number } | null> }
+export interface HealResult { level: PixelLevel; patches: HealPatch[]; /** sources the server chose */ sources: Record<string, HealSource> }
 
 export interface BlemishCandidate { x: number; y: number; r: number; score: number /*0..1*/; minSensitivity: number /*0..100, shown from this setting on*/; kind: 'skin' | 'dust' | 'spot' }
 

@@ -12,6 +12,10 @@ browser window (React + WebGL2)                      python -m ephoto (FastAPI, 
 
 Data directory: `~/Ephoto` override `EPHOTO_HOME` → `catalog.db`, `cache/`, `models/`, `luts/`, `backups/`, `Uploads/`.
 
+On a Mac, `mac/Ephoto.swift` is the window: it starts `start.sh` from inside the app with `--stop-with-stdin`, so the server ends when the app does,
+and shows the page in a WKWebView. It asks the page to save (`window.ephotoSave`) before it quits. `mac/build.sh` makes the app, `mac/install.sh` installs it,
+`mac/test.sh` checks both on GitHub's Macs. A tag like `v1.1.0` publishes a release, which is what the install line downloads.
+
 ## Performance budget
 | Action | Target |
 |---|---|
@@ -23,7 +27,7 @@ Data directory: `~/Ephoto` override `EPHOTO_HOME` → `catalog.db`, `cache/`, `m
 | Batch sync 100 photos (settings only) | < 1 s; thumbs fill in behind |
 
 How: embedded JPEG for the first paint and unedited thumbs → half-size X-Trans decode ("preview" 2560) → Markesteijn full
-decode in the background, cached. The render graph is dirty-tracked: only passes downstream of a changed parameter re-run.
+decode in the background, cached. LibRaw uses one core on a Mac, so `xtrans.py` gives each core its own LibRaw and a piece of the photo. The render graph is dirty-tracked: only passes downstream of a changed parameter re-run.
 
 ## Colour
 - Work space: linear Rec.2020 D65. Sensor clip = 1.0, half-float, may exceed 1 after highlight reconstruction.
@@ -63,8 +67,8 @@ Heals are applied to linear source pixels server-side at full resolution and ret
 ## Ownership (workstreams)
 | Stream | Files |
 |---|---|
-| imaging | `server/ephoto/{raw,fuji,cache,encode,color}.py`, `server/tests/test_{raw,fuji,encode}*.py` |
-| server | `server/ephoto/{__init__,__main__,app,catalog,importer,jobs,fsbrowse,security}.py`, `server/ephoto/routes/`, `start.*`, `requirements.txt`, `pyproject.toml`, their tests |
+| imaging | `server/ephoto/{raw,xtrans,fuji,cache,encode,color}.py`, `server/tests/test_{raw,xtrans,fuji,encode}*.py` |
+| server | `server/ephoto/{__init__,__main__,app,catalog,importer,jobs,fsbrowse,security}.py`, `server/ephoto/routes/`, `start.*`, `mac/`, `requirements.txt`, `pyproject.toml`, their tests |
 | retouch | `server/ephoto/retouch/`, `server/ephoto/models/`, its tests |
 | engine | `web/src/engine/`, `web/src/services/` |
 | looks | `web/src/looks/`, `web/src/presets/`, `web/src/recipes/` |

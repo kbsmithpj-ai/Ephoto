@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Activity, Check, CircleAlert, X } from 'lucide-react'
 import { fmtBytes } from '../library/format'
-import { Button, IconButton, Progress } from '../ui/kit'
+import { Button, IconButton, listen, Progress } from '../ui/kit'
 import { cancelJob, clearFinishedJobs, useSession, type UiJob } from './session'
 
 function Row({ j }: { j: UiJob }) {
@@ -25,10 +25,10 @@ export function Jobs() {
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!open) return
-    const out = (e: Event) => { if (!ref.current?.contains(e.target as Node)) setOpen(false) }
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); setOpen(false) } }
-    addEventListener('pointerdown', out, true); addEventListener('keydown', esc, true)
-    return () => { removeEventListener('pointerdown', out, true); removeEventListener('keydown', esc, true) }
+    return listen(window, {
+      pointerdown(e) { if (!ref.current?.contains(e.target)) setOpen(false) },
+      keydown(e) { if (e.key === 'Escape') { e.stopPropagation(); setOpen(false) } },
+    }, { capture: true })
   }, [open])
   if (!jobs.length) return null
   const run = jobs.filter((j) => j.state === 'running'), cur = run[0], bad = jobs.some((j) => j.state === 'error' || j.errors?.length)

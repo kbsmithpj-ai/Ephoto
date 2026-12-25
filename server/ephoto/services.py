@@ -12,7 +12,7 @@ from typing import Any, Callable
 from .backends import Backends
 from .catalog import Catalog
 from .fsbrowse import friendly_os_error
-from .importer import Importer, is_other_photo, photo_record, quick_hash
+from .importer import Importer
 from .jobs import EventBus, JobManager, UserError
 from .thumbs import Thumbs
 
@@ -27,7 +27,7 @@ class Services:
         for d in ("cache", "models", "luts", "backups", "Uploads"):
             (self.home / d).mkdir(exist_ok=True)
         self.backends = backends or Backends()
-        self.catalog = Catalog(self.home / "catalog.db", self.home / "backups")
+        self.catalog = Catalog(self.home / "catalog.db")
         self.bus = EventBus()
         self.jobs = JobManager(self.bus)
         self.thumbs = Thumbs(self.home, self.backends)
@@ -37,29 +37,26 @@ class Services:
         self.work_pool = ThreadPoolExecutor(max(3, min(6, CPUS - 1)), "work")
         self.thumb_pool = ThreadPoolExecutor(max(2, min(6, CPUS)), "thumb")
         self._stop = threading.Event()
-        self._wake = threading.Event()
-        self._keeper: threading.Thread | None = None
+        self._keeper = threading.Thread(target=self._housekeeping, name="housekeeping", daemon=True)
 
     # ---- lifecycle
     def start(self) -> None:
-        self._keeper = threading.Thread(target=self._housekeeping, name="housekeeping", daemon=True)
         self._keeper.start()
 
     def stop(self) -> None:
         self._stop.set()
-        self._wake.set()
         self.bus.close()
         self.jobs.shutdown()
         for p in (self.full_pool, self.work_pool, self.thumb_pool):
             p.shutdown(wait=False, cancel_futures=True)
-        if self._keeper:
+        if self._keeper.is_alive():
             self._keeper.join(5)
         self.catalog.close()
 
     def apply_cache_limit(self) -> None:
         """The person’s own cache size (setting cacheLimitGb), if they chose one."""
         n = self.catalog.settings().get("cacheLimitGb")
-        if isinstance(n, (int, float)) and n > 0 and hasattr(self.backends.raw, "set_limits"):
+        if isinstance(n, (int, float)) and n > 0:
             self.backends.raw.set_limits(disk_bytes=int(n * 1e9))
 
     def _housekeeping(self) -> None:
@@ -69,17 +66,17 @@ class Services:
         except Exception:
             log.exception("could not load the imaging library")
         while not self._stop.is_set():
-            for step in (self.catalog.backup, self.check_missing):
+            steps = [self.catalog.backup, self.check_missing]
+            if time.monotonic() - last_prune > 3600:
+                last_prune = time.monotonic()
+                steps.append(self.thumbs.prune)
+            for step in steps:
                 try:
                     step()
                 except Exception:
                     if not self._stop.is_set():
                         log.exception("housekeeping")
-            if time.monotonic() - last_prune > 3600:
-                last_prune = time.monotonic()
-                self.thumbs.prune()
-            self._wake.wait(30)
-            self._wake.clear()
+            self._stop.wait(30)
 
     def check_missing(self) -> None:
         """Notices originals that went away or came back (a drive unplugged, a folder renamed)."""
@@ -99,41 +96,26 @@ class Services:
                 gone = not (p["fileName"] in here and os.path.dirname(p["path"]) == folder) and not os.path.exists(p["path"])
                 if gone != p["missing"]:
                     change[p["id"]] = gone
-        if change:
-            self.bus.publish({"type": "photos", "photos": self.catalog.set_missing(change)})
+        self.importer.announce(self.catalog.set_missing(change))
 
     # ---- originals
-    def source(self, photo_id: str) -> tuple[dict, str, str]:
-        """(photo, path, content key) of an original that is there to be read."""
+    def source(self, photo_id: str) -> dict:
+        """A photo whose original is there to be read, and still holds the same picture."""
         p = self.catalog.photo(photo_id)
         try:
             st = os.stat(p["path"])
         except OSError as e:
             if not p["missing"]:
-                self.bus.publish({"type": "photos", "photos": self.catalog.set_missing({photo_id: True})})
+                self.importer.announce(self.catalog.set_missing({photo_id: True}))
             raise friendly_os_error(e, p["path"]) from e
-        priv = self.catalog.private(photo_id)
-        if (priv["size"], priv["mtime_ns"]) != (st.st_size, st.st_mtime_ns):
-            if priv["content_hash"] and quick_hash(p["path"], st.st_size) != priv["content_hash"]:
-                try:
-                    other = is_other_photo(p, photo_record(self.backends.raw, p["path"]))
-                except Exception:  # unreadable: opening it explains why
-                    other = False
-                if other:
-                    self.bus.publish({"type": "photos", "photos": self.catalog.retire(photo_id)})
-                    raise UserError(f"A different photo is now stored as {p['fileName']}. Your edits are kept; use “Find original file…” if you still have this one, and import the folder to add the new one.", 409)
-            for q in [p, *self.catalog.copies(p["masterId"] or p["id"])]:
-                self.catalog.update(q["id"], size=st.st_size, mtime_ns=st.st_mtime_ns)
-        return p, p["path"], self.catalog.content_key(photo_id)
-
-    def get_linear(self, path: str) -> Callable[[str], Any]:
-        """The decoder for one photo. .ready(level) says whether it answers at once, so that retouching can start on the preview."""
-        def load(level: str) -> Any:
-            return self.backends.raw.linear(path, level)
-        ready = getattr(self.backends.raw, "ready", None)
-        if ready:
-            load.ready = lambda level: ready(path, level)
-        return load
+        try:
+            changed = self.importer.refresh(p, st)
+        except Exception:  # unreadable: opening it explains why
+            changed = []
+        if changed is None:
+            raise UserError(f"A different photo is now stored as {p['fileName']}. Your edits are kept; use “Find original file…” if you still have this one, and import the folder to add the new one.", 409)
+        self.importer.announce(changed)
+        return self.catalog.photo(photo_id)
 
     def attempt(self, photo: dict, what: str, fn: Callable[..., Any], *args: Any) -> Any:
         """Runs imaging code; anything it throws becomes a sentence naming the photo."""

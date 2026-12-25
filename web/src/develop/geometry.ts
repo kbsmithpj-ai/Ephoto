@@ -1,8 +1,14 @@
 /** Pure geometry for the canvas view and the crop tool. */
-import type { CropRect, EditParams } from '../types/edits'
+import type { Size } from '../recipes/steps'
+import type { CropRect as Crop, EditParams } from '../types/edits'
 
 export type Pt = [number, number]
-export interface Size { w: number; h: number }
+export const dist = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1])
+/** the direction of (x, y) in degrees */
+export const degrees = (y: number, x: number) => (Math.atan2(y, x) * 180) / Math.PI
+export type { Crop, Size }
+/** the canvas area in css px */
+interface StageSize extends Size { dpr: number }
 
 export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 export const rot = (x: number, y: number, deg: number): Pt => {
@@ -10,24 +16,25 @@ export const rot = (x: number, y: number, deg: number): Pt => {
   return [x * c - y * s, x * s + y * c]
 }
 
+/** where the pointer is in this element: in css px, and as a fraction of its size */
+export const localPt = (el: Element, e: { clientX: number; clientY: number }): Pt => { const r = el.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top] }
+export const localPart = (el: Element, e: { clientX: number; clientY: number }): Pt => { const r = el.getBoundingClientRect(), p = localPt(el, e); return [p[0] / r.width, p[1] / r.height] }
+
 // ---------------------------------------------------------------- view
-export const fitZoom = (out: Size, stage: { w: number; h: number; dpr: number }, pad = 24) =>
+export const fitZoom = (out: Size, stage: StageSize, pad = 24) =>
   Math.min(((stage.w - pad * 2) * stage.dpr) / out.w, ((stage.h - pad * 2) * stage.dpr) / out.h)
-export const fillZoom = (out: Size, stage: { w: number; h: number; dpr: number }) => Math.max((stage.w * stage.dpr) / out.w, (stage.h * stage.dpr) / out.h)
+export const fillZoom = (out: Size, stage: StageSize) => Math.max((stage.w * stage.dpr) / out.w, (stage.h * stage.dpr) / out.h)
 
 /** Keep the photo on screen: centred when smaller than the stage, otherwise no gap at the edges. */
-export function clampCentre(cx: number, cy: number, zoom: number, out: Size, stage: { w: number; h: number; dpr: number }): Pt {
+export function clampCentre(cx: number, cy: number, zoom: number, out: Size, stage: StageSize): Pt {
   const one = (c: number, px: number, view: number) => { const half = view / 2 / (px * zoom); return half >= 0.5 ? 0.5 : clamp(c, half, 1 - half) }
   return [one(cx, out.w, stage.w * stage.dpr), one(cy, out.h, stage.h * stage.dpr)]
 }
 
 // ---------------------------------------------------------------- crop
-/** Working crop: same meaning as CropRect but always complete. Centre + size are fractions of the photo. */
-export interface Crop { cx: number; cy: number; w: number; h: number; angle: number; aspect: number | null }
-export const fullCrop = (): Crop => ({ cx: 0.5, cy: 0.5, w: 1, h: 1, angle: 0, aspect: null })
+export const FULL_CROP: Crop = { cx: 0.5, cy: 0.5, w: 1, h: 1, angle: 0, aspect: null }
 export const isFull = (c: Crop) => Math.abs(c.angle) < 1e-3 && c.w > 0.9995 && c.h > 0.9995
-export const toCrop = (c: CropRect | null): Crop => (c ? { ...c } : fullCrop())
-export const fromCrop = (c: Crop): CropRect | null => (isFull(c) ? null : { ...c, angle: Number(c.angle.toFixed(2)) })
+export const fromCrop = (c: Crop): Crop | null => (isFull(c) ? null : { ...c, angle: Number(c.angle.toFixed(2)) })
 
 /** Corners of the crop in photo pixels, relative to the photo's top left. The frame is upright on screen; content turns by +angle, so in photo space the frame is turned by -angle. */
 export function corners(c: Crop, p: Size): Pt[] {
@@ -46,29 +53,33 @@ const inside = (c: Crop, p: Size, valid?: Valid) => {
 /** Is there photo at this photo-space point? */
 export type Valid = (x: number, y: number) => boolean
 
+/** Largest step 0..1 that still passes, to 2^-steps. */
+const most = (ok: (t: number) => boolean, steps: number) => {
+  let lo = 0, hi = 1
+  for (let i = 0; i < steps; i++) { const m = (lo + hi) / 2; ok(m) ? (lo = m) : (hi = m) }
+  return lo
+}
+
 /** Shrink around the centre (centre nudged in first) until the crop holds only photo. */
-export function constrain(c: Crop, p: Size, valid?: Valid): Crop {
+function constrain(c: Crop, p: Size, valid?: Valid): Crop {
   if (inside(c, p, valid)) return c
   // 1. try moving the centre inward with the size kept
   const k = corners({ ...c, cx: 0, cy: 0 }, p), hx = Math.max(...k.map((q) => Math.abs(q[0]))) / p.w, hy = Math.max(...k.map((q) => Math.abs(q[1]))) / p.h
   if (hx <= 0.5 && hy <= 0.5) { const m = { ...c, cx: clamp(c.cx, hx, 1 - hx), cy: clamp(c.cy, hy, 1 - hy) }; if (inside(m, p, valid)) return m }
   // 2. scale down about a centre that is itself inside
   const base = { ...c, cx: clamp(c.cx, 0.02, 0.98), cy: clamp(c.cy, 0.02, 0.98) }
-  let lo = 0, hi = 1
-  for (let i = 0; i < 22; i++) { const m = (lo + hi) / 2; inside({ ...base, w: c.w * m, h: c.h * m }, p, valid) ? (lo = m) : (hi = m) }
-  return { ...base, w: Math.max(0.01, c.w * lo), h: Math.max(0.01, c.h * lo) }
+  const size = most((m) => inside({ ...base, w: c.w * m, h: c.h * m }, p, valid), 22)
+  return { ...base, w: Math.max(0.01, c.w * size), h: Math.max(0.01, c.h * size) }
 }
 
 /** Largest crop with this angle and aspect (w/h in pixels) centred on the photo. */
-export function largest(angle: number, aspect: number, p: Size, valid?: Valid, cx = 0.5, cy = 0.5): Crop {
+export function largest(angle: number, aspect: number, p: Size, valid?: Valid): Crop {
   const big = Math.hypot(p.w, p.h)
   const w = aspect >= 1 ? big : big * aspect, h = aspect >= 1 ? big / aspect : big
-  let lo = 0, hi = 1
-  const mk = (m: number): Crop => ({ cx, cy, w: (w * m) / p.w, h: (h * m) / p.h, angle, aspect })
-  for (let i = 0; i < 24; i++) { const m = (lo + hi) / 2; inside(mk(m), p, valid) ? (lo = m) : (hi = m) }
-  return mk(lo)
+  const mk = (m: number): Crop => ({ cx: 0.5, cy: 0.5, w: (w * m) / p.w, h: (h * m) / p.h, angle, aspect })
+  return mk(most((m) => inside(mk(m), p, valid), 24))
 }
-export const cropAspect = (c: Crop, p: Size) => (c.w * p.w) / (c.h * p.h)
+export const cropAspect = (c: Size, p: Size) => (c.w * p.w) / (c.h * p.h)
 
 /** New angle, keeping as much picture as possible: grows back towards the size the user chose as the angle returns to 0. */
 export function withAngle(c: Crop, angle: number, p: Size, wanted: Size, valid?: Valid): Crop {
@@ -101,9 +112,7 @@ export function dragHandle(start: Crop, h: Handle, dx: number, dy: number, p: Si
     const x = dragHandle(start, h.replace(/[ns]/, '') as Handle, dx, 0, p, fromCentre, valid)
     return dragHandle(x, h.replace(/[ew]/, '') as Handle, 0, dy, p, fromCentre, valid)
   }
-  let lo = 0, hi = 1
-  for (let i = 0; i < 18; i++) { const m = (lo + hi) / 2; inside(at(m), p, valid) ? (lo = m) : (hi = m) }
-  return at(lo)
+  return at(most((t) => inside(at(t), p, valid), 18))
 }
 
 /** Move by photo pixels along the frame axes, sliding along the photo edges. */
@@ -111,10 +120,7 @@ export function moveCrop(c: Crop, dx: number, dy: number, p: Size, valid?: Valid
   const [px, py] = rot(dx, dy, -c.angle)
   const step = (s: Crop, ax: number, ay: number) => {
     const at = (t: number) => ({ ...s, cx: s.cx + (ax * t) / p.w, cy: s.cy + (ay * t) / p.h })
-    if (inside(at(1), p, valid)) return at(1)
-    let lo = 0, hi = 1
-    for (let i = 0; i < 16; i++) { const m = (lo + hi) / 2; inside(at(m), p, valid) ? (lo = m) : (hi = m) }
-    return at(lo)
+    return at(inside(at(1), p, valid) ? 1 : most((t) => inside(at(t), p, valid), 16))
   }
   return step(step(c, px, 0), 0, py)
 }
@@ -129,27 +135,8 @@ export function withAspect(c: Crop, aspect: number | null, p: Size, valid?: Vali
 
 // ---------------------------------------------------------------- turns and flips
 /** Rotate the finished picture by a quarter turn. turns are applied before flips, so a mirrored photo turns the other way underneath. */
-export function rotateEdit(e: EditParams, dir: 1 | -1): Pick<EditParams, 'orient' | 'crop'> {
-  const o = e.orient, mirrored = o.flipH !== o.flipV
-  const turns = ((o.turns + (mirrored ? -dir : dir) + 4) % 4) as 0 | 1 | 2 | 3
-  return { orient: { ...o, turns }, crop: e.crop ? rotateCrop(e.crop, dir) : null }
-}
-export const rotateCrop = <T extends Crop>(c: T, dir: 1 | -1): T =>
+export const rotateOrient = (o: EditParams['orient'], dir: 1 | -1) => ({ ...o, turns: ((o.turns + (o.flipH !== o.flipV ? -dir : dir) + 4) % 4) as 0 | 1 | 2 | 3 })
+export const flipOrient = (o: EditParams['orient'], axis: 'h' | 'v') => (axis === 'h' ? { ...o, flipH: !o.flipH } : { ...o, flipV: !o.flipV })
+export const rotateCrop = (c: Crop, dir: 1 | -1): Crop =>
   ({ ...c, cx: dir === 1 ? 1 - c.cy : c.cy, cy: dir === 1 ? c.cx : 1 - c.cx, w: c.h, h: c.w, aspect: c.aspect ? 1 / c.aspect : null })
-export const flipCrop = <T extends Crop>(c: T, axis: 'h' | 'v'): T => ({ ...c, cx: axis === 'h' ? 1 - c.cx : c.cx, cy: axis === 'v' ? 1 - c.cy : c.cy, angle: -c.angle })
-export function flipEdit(e: EditParams, axis: 'h' | 'v'): Pick<EditParams, 'orient' | 'crop'> {
-  const o = { ...e.orient }
-  axis === 'h' ? (o.flipH = !o.flipH) : (o.flipV = !o.flipV)
-  return { orient: o, crop: e.crop ? flipCrop(e.crop, axis) : null }
-}
-
-/** Shortest distance from a point to a polyline. */
-export function distToLine(x: number, y: number, pts: Pt[]): number {
-  let d = Infinity
-  for (let i = 0; i < pts.length; i++) {
-    const [ax, ay] = pts[i], [bx, by] = pts[Math.min(i + 1, pts.length - 1)]
-    const l = (bx - ax) ** 2 + (by - ay) ** 2, t = l ? clamp(((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / l, 0, 1) : 0
-    d = Math.min(d, Math.hypot(x - ax - t * (bx - ax), y - ay - t * (by - ay)))
-  }
-  return d
-}
+export const flipCrop = (c: Crop, axis: 'h' | 'v'): Crop => ({ ...c, cx: axis === 'h' ? 1 - c.cx : c.cx, cy: axis === 'v' ? 1 - c.cy : c.cy, angle: -c.angle })

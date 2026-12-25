@@ -4,11 +4,10 @@ import { applyPreset } from '../presets'
 import { useDevelop } from '../state/develop'
 import { useLibrary } from '../state/library'
 import { levelAngle } from '../recipes/steps'
-import type { DeepPartial, EditParams, LocalAdjust, Mask, MaskComponent, MaskShape, SectionKey } from '../types/edits'
-import { defaultEdit, LOCAL_ZERO, SECTIONS, uid } from '../types/edits'
+import { defaultEdit, LOCAL_ZERO, same, uid, type EditParams, type LocalAdjust, type Mask, type MaskComponent, type MaskShape, type SectionKey } from '../types/edits'
 import type { AnalyzeResult, Preset } from '../types/models'
 import { toast } from '../ui/toast'
-import { flipCrop, flipEdit, fromCrop, isFull, rotateCrop, rotateEdit, toCrop } from './geometry'
+import { flipCrop, flipOrient, fromCrop, FULL_CROP, isFull, rotateCrop, rotateOrient, type Crop } from './geometry'
 import { useUi } from './ui'
 
 export const DEFAULTS = defaultEdit()
@@ -16,74 +15,67 @@ export const dev = () => useDevelop.getState()
 export const ui = () => useUi.getState()
 
 export const get = (o: any, path: string): any => { for (const k of path.split('.')) o = o?.[k]; return o }
-export const nest = (path: string, v: unknown): any => path.split('.').reduceRight((acc: any, k) => ({ [k]: acc }), v)
-export const patch = (path: string, v: unknown, label: string, commit: boolean) => dev().update(nest(path, v) as DeepPartial<EditParams>, label, { commit })
+export const patch = (path: string, v: unknown, label: string, commit: boolean) =>
+  dev().update(path.split('.').reduceRight<any>((acc, k) => ({ [k]: acc }), v), label, { commit })
 
-/** Replace the live edit without cloning everything (brush strokes can be large). Follow with commit(label). */
-export const live = (fn: (e: EditParams) => EditParams) => useDevelop.setState((s) => ({ edit: fn(s.edit) }))
+/** Replace the live edit without cloning everything (brush strokes can be large). With a label it becomes a history step, otherwise follow with commit(label). */
+export const live = (fn: (e: EditParams) => EditParams, label?: string) => { useDevelop.setState((s) => ({ edit: fn(s.edit) })); if (label) dev().commit(label) }
 
-export const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b)
 export const sectionModified = (e: EditParams, keys: SectionKey[]) => keys.some((k) => !same(e[k], DEFAULTS[k]))
-export const resetSections = (keys: SectionKey[], label: string) => dev().update((e) => { const d = defaultEdit(); for (const k of keys) (e as any)[k] = (d as any)[k] }, `Reset ${label.toLowerCase()}`)
-export const sectionLabel = (k: SectionKey) => SECTIONS.find((s) => s.key === k)?.label ?? k
+export const pick = (e: EditParams, keys: SectionKey[]): Partial<EditParams> => Object.fromEntries(keys.map((k) => [k, e[k]]))
+export const resetSections = (keys: SectionKey[], label: string) => dev().update(pick(DEFAULTS, keys), `Reset ${label.toLowerCase()}`)
 
 // ------------------------------------------------------------ analysis
 const analysis = new Map<string, Promise<AnalyzeResult>>()
-export function analyze(id: string): Promise<AnalyzeResult> {
-  let p = analysis.get(id)
-  if (!p) { p = api.analyze(id); analysis.set(id, p); p.catch(() => analysis.delete(id)) }
-  return p
-}
-export async function autoTone() {
+/** Measure the open photo, then use the result if it is still open. null when that didn't work out. */
+async function analyzed<T>(problem: string, use: (a: AnalyzeResult) => T): Promise<T | null> {
   const id = dev().photoId
-  if (!id) return
+  if (!id) return null
   try {
-    const a = await analyze(id)
-    if (dev().photoId !== id) return
-    dev().update((e) => { Object.assign(e.basic, a.tone) }, 'Auto light')
-  } catch (e) { toast.error('Couldn’t work out auto settings', (e as Error).message) }
+    let p = analysis.get(id)
+    if (!p) { p = api.analyze(id); analysis.set(id, p); p.catch(() => analysis.delete(id)) }
+    const a = await p
+    return dev().photoId === id ? use(a) : null
+  } catch (e) { toast.error(problem, e); return null }
 }
+export const autoTone = () => analyzed('Couldn’t work out auto settings', (a) => dev().update((e) => { Object.assign(e.basic, a.tone) }, 'Auto light'))
 export function autoWb() {
   const i = dev().info
   if (i) dev().update({ wb: { mode: 'auto', temp: Math.round(i.autoWb.temp), tint: Math.round(i.autoWb.tint) } }, 'Auto white balance')
 }
-export async function autoStraighten() {
-  const id = dev().photoId
-  if (!id) return null
-  try {
-    const { straighten: s } = await analyze(id)
-    if (dev().photoId !== id) return null
-    if (s.confidence < 0.2) { toast.show('No clear horizon or verticals found', 'Draw a line along something level instead.'); return null }
-    if (Math.abs(s.angle) < 0.05) toast.show('Already level')
-    return levelAngle(s.angle, dev().edit)
-  } catch (e) { toast.error('Couldn’t analyze this photo', (e as Error).message); return null }
-}
+export const autoStraighten = () => analyzed('Couldn’t analyze this photo', ({ straighten: s }) => {
+  if (s.confidence < 0.2) { toast.show('No clear horizon or verticals found', 'Draw a line along something level instead.'); return null }
+  if (Math.abs(s.angle) < 0.05) toast.show('Already level')
+  return levelAngle(s.angle, dev().edit)
+})
 
 // ------------------------------------------------------------ geometry
-export function rotate90(dir: 1 | -1) {
-  dev().update({ ...rotateEdit(dev().edit, dir) }, dir === 1 ? 'Rotate right' : 'Rotate left')
-  const c = ui().crop
-  if (c) ui().set({ crop: rotateCrop(c, dir) })
+/** turn or mirror the photo, and with it the saved crop and the one being drawn */
+function reframe(orient: EditParams['orient'], frame: (c: Crop) => Crop, label: string) {
+  const { crop: saved } = dev().edit, c = ui().crop
+  dev().update({ orient, crop: saved && frame(saved) }, label)
+  if (c) ui().set({ crop: frame(c) })
 }
-export function flip(axis: 'h' | 'v') {
-  dev().update({ ...flipEdit(dev().edit, axis) }, axis === 'h' ? 'Flip horizontal' : 'Flip vertical')
-  const c = ui().crop
-  if (c) ui().set({ crop: flipCrop(c, axis) })
-}
+export const rotate90 = (dir: 1 | -1) => reframe(rotateOrient(dev().edit.orient, dir), (c) => rotateCrop(c, dir), dir === 1 ? 'Rotate right' : 'Rotate left')
+export const flip = (axis: 'h' | 'v') => reframe(flipOrient(dev().edit.orient, axis), (c) => flipCrop(c, axis), axis === 'h' ? 'Flip horizontal' : 'Flip vertical')
 export function commitCrop() {
   const c = ui().crop
   if (!c) return
   const next = fromCrop(c)
   ui().set({ crop: null, levelTool: false })
-  if (!same(next && { ...next }, dev().edit.crop)) dev().update({ crop: next }, isFull(c) ? 'Reset crop' : 'Crop')
+  if (!same(next, dev().edit.crop)) dev().update({ crop: next }, isFull(c) ? 'Reset crop' : 'Crop')
 }
-export function enterCrop() {
+function enterCrop() {
   const { edit: e, info: i } = dev()
   if (!i) return
   // a fresh crop starts locked to the photo's own shape
   const aspect = e.orient.turns % 2 ? i.height / i.width : i.width / i.height
-  ui().set({ crop: e.crop ? toCrop(e.crop) : { ...toCrop(null), aspect } })
+  ui().set({ crop: e.crop ?? { ...FULL_CROP, aspect } })
 }
+// the crop tool stays open from photo to photo, and follows undo, paste, snapshots and reset: a stale frame would be saved over them on leaving
+useDevelop.subscribe((a, b) => {
+  if (a.tool === 'crop' && (a.info !== b.info || (ui().crop && !(same(a.edit.crop, b.edit.crop) && same(a.edit.orient, b.edit.orient))))) enterCrop()
+})
 
 // ------------------------------------------------------------ tools
 export function setTool(t: ReturnType<typeof dev>['tool']) {
@@ -100,24 +92,22 @@ export function setTool(t: ReturnType<typeof dev>['tool']) {
 export function cancelCrop() { ui().set({ crop: null, levelTool: false }); useDevelop.setState({ tool: 'none' }) }
 
 // ------------------------------------------------------------ presets
-export function applyPresetNow(p: Preset, amount = 100) {
-  const { edit, photoId } = dev()
-  if (!photoId) return
-  const a = ui().applied
-  // applying another preset right after one replaces it rather than stacking
-  const base = a && a.photoId === photoId && a.result === edit ? a.base : edit
-  const result = applyPreset(base, p, amount)
+function putPreset(p: Omit<NonNullable<ReturnType<typeof ui>['applied']>, 'result'>, label?: string) {
+  const result = applyPreset(p.base, p.preset, p.amount)
+  live(() => result)
+  ui().set({ applied: { ...p, result } })
+  if (label) dev().commit(label)
+}
+export function applyPresetNow(preset: Preset, amount = 100) {
+  const { edit, photoId, info } = dev(), a = ui().applied
+  if (!photoId || !info) return
   ui().set({ preview: null })
-  dev().update((e) => { for (const k of Object.keys(e)) delete (e as any)[k]; Object.assign(e, structuredClone(result)) }, p.name)
-  ui().set({ applied: { photoId, preset: p, base, result: dev().edit, amount } })
+  // applying another preset right after one replaces it rather than stacking
+  putPreset({ photoId, preset, amount, base: a?.photoId === photoId && a.result === edit ? a.base : edit }, preset.name)
 }
 export function setPresetAmount(amount: number, commit: boolean) {
   const a = ui().applied
-  if (!a || dev().photoId !== a.photoId) return
-  const result = applyPreset(a.base, a.preset, amount)
-  live(() => result)
-  ui().set({ applied: { ...a, amount, result } })
-  if (commit) dev().commit(`${a.preset.name} at ${Math.round(amount)}%`)
+  if (a && dev().photoId === a.photoId) putPreset({ ...a, amount }, commit ? `${a.preset.name} at ${Math.round(amount)}%` : undefined)
 }
 
 // ------------------------------------------------------------ masks
@@ -133,19 +123,19 @@ export function addMask(shape: MaskShape, name?: string, adjust?: Partial<LocalA
   const base = name ?? shapeName(shape)
   const n = edit.masks.filter((m) => m.name === base || m.name.startsWith(base + ' ')).length
   const m: Mask = { id: uid(), name: n ? `${base} ${n + 1}` : base, enabled: true, invert: false, amount: 100, components: [newComponent(shape)], adjust: { ...LOCAL_ZERO, ...adjust } }
-  live((e) => ({ ...e, masks: [...e.masks, m] }))
-  if (commit) dev().commit(`Add mask: ${m.name}`)
+  live((e) => ({ ...e, masks: [...e.masks, m] }), commit ? `Add mask: ${m.name}` : undefined)
   dev().set({ activeMaskId: m.id })
   ui().set({ activeComponentId: m.components[0].id })
   return m
 }
-export const mapMask = (id: string, fn: (m: Mask) => Mask) => live((e) => ({ ...e, masks: e.masks.map((m) => (m.id === id ? fn(m) : m)) }))
-export const mapComponent = (maskId: string, compId: string, fn: (c: MaskComponent) => MaskComponent) =>
-  mapMask(maskId, (m) => ({ ...m, components: m.components.map((c) => (c.id === compId ? fn(c) : c)) }))
+/** the list with the item of this id changed */
+export const byId = <T extends { id: string }>(list: T[], id: string, fn: (x: T) => T) => list.map((x) => (x.id === id ? fn(x) : x))
+export const mapMask = (id: string, fn: (m: Mask) => Mask, label?: string) => live((e) => ({ ...e, masks: byId(e.masks, id, fn) }), label)
+export const mapComponent = (maskId: string, compId: string, fn: (c: MaskComponent) => MaskComponent, label?: string) =>
+  mapMask(maskId, (m) => ({ ...m, components: byId(m.components, compId, fn) }), label)
 export function deleteMask(id: string) {
   const m = dev().edit.masks.find((x) => x.id === id)
-  live((e) => ({ ...e, masks: e.masks.filter((x) => x.id !== id) }))
-  dev().commit(`Delete mask: ${m?.name ?? ''}`)
+  live((e) => ({ ...e, masks: e.masks.filter((x) => x.id !== id) }), `Delete mask: ${m?.name ?? ''}`)
   if (dev().activeMaskId === id) dev().set({ activeMaskId: null })
 }
 
@@ -156,6 +146,10 @@ export function stepPhoto(delta: number) {
   if (id && id !== dev().photoId) openPhoto(id)
 }
 export function openPhoto(id: string) {
+  // rating with auto-advance can move on while a slider is held: it lets go first, on the photo it belongs to
+  document.activeElement?.dispatchEvent(new Event('pointercancel'))
   if (ui().crop) commitCrop()
   void dev().open(id)
 }
+/** load a photo again: its file came back, or opening it failed */
+export const reopen = (id: string) => { useDevelop.setState({ photoId: null }); void dev().open(id) }

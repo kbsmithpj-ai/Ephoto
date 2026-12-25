@@ -1,0 +1,51 @@
+# Builds Ephoto.app, installs it the way a person does and edits an X-T3 RAF in it, on both kinds of Mac.
+# A tag such as v1.1.0 then publishes it as a release, which is where the install line in the README downloads it from.
+name: Mac app
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    tags: ['v*']
+    paths: ['mac/**', 'start.sh', 'requirements.txt', 'server/ephoto/__main__.py', '.github/workflows/mac-app.yml']
+permissions:
+  contents: read
+concurrency: { group: 'mac-app-${{ github.ref }}', cancel-in-progress: true }
+jobs:
+  app:
+    strategy:
+      fail-fast: false
+      matrix: { os: [macos-15, macos-15-intel] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: mac/build.sh
+      - uses: actions/cache@v4
+        id: raf
+        with: { path: samples, key: raf-xt3-1, enableCrossOsArchive: true }
+      - if: steps.raf.outputs.cache-hit != 'true'
+        # public-domain X-T3 samples from raw.pixls.us
+        run: |
+          mkdir -p samples
+          curl -fsSL --retry 3 -o samples/X-T3_compressed.RAF "https://raw.pixls.us/getfile.php/2783/nice/x.RAF"
+          curl -fsSL --retry 3 -o samples/X-T3_uncompressed.RAF "https://raw.pixls.us/getfile.php/2784/nice/x.RAF"
+      - name: Hide the Pythons that a new Mac doesn't have
+        run: |
+          sudo rm -rf /Library/Frameworks/Python.framework
+          rm -f /opt/homebrew/bin/python3* /usr/local/bin/python3* || true
+      - run: PATH=/usr/bin:/bin:/usr/sbin:/sbin mac/test.sh
+      - if: always()
+        run: cat ~/Library/Logs/Ephoto.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: 'Ephoto-${{ matrix.os }}', path: "dist/Ephoto-mac.zip\ndist/install.sh\n*.png" }
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: app
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: Ephoto-macos-15 }
+      - run: gh release create "$GITHUB_REF_NAME" dist/Ephoto-mac.zip dist/install.sh --title "Ephoto ${GITHUB_REF_NAME#v}" --generate-notes
+        env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' }

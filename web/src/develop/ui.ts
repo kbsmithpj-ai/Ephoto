@@ -1,105 +1,78 @@
 /** Develop view UI state: panels, tool options, canvas view. Never holds edit data. */
 import { create } from 'zustand'
-import type { EditParams, HslChannel } from '../types/edits'
+import { fieldsOf } from '../ui/fields'
+import { store, stored } from '../ui/stored'
+import type { EditParams, HealOp, HslChannel, MaskComponent } from '../types/edits'
 import type { BlemishCandidate, Preset } from '../types/models'
 import type { Crop } from './geometry'
 
 export type LeftTab = 'presets' | 'looks' | 'history' | 'snapshots'
-export type ViewMode = 'fit' | 'fill' | 'free'
-export type CropOverlay = 'thirds' | 'golden' | 'spiral' | 'diagonal' | 'grid' | 'none'
-export const CROP_OVERLAYS: CropOverlay[] = ['thirds', 'golden', 'spiral', 'diagonal', 'grid', 'none']
+export const CROP_OVERLAYS = { thirds: 'Rule of thirds', golden: 'Golden ratio', spiral: 'Golden spiral', diagonal: 'Diagonals', grid: 'Grid', none: 'None' }
+export type CropOverlay = keyof typeof CROP_OVERLAYS
 
-/** Drag on the photo to change whatever colour or tone is under the pointer. */
-export type Targeted = { kind: 'hue' | 'sat' | 'lum' | 'bw' | 'curve' } | null
-
-export interface BlemishState {
-  scope: 'skin' | 'dust' | 'all'
-  sensitivity: number
-  spots: BlemishCandidate[] | null
-  excluded: Set<number>
-  /** source space */
-  region: { x: number; y: number; w: number; h: number } | null
-  drawing: boolean
-  busy: boolean
-  error: string | null
-}
-
-interface UiState {
-  left: boolean; right: boolean; film: boolean
-  leftTab: LeftTab
-  solo: boolean
+const KEY = 'ephoto.develop'
+/** remembered between visits */
+const KEPT = {
+  left: true, right: true, film: true, leftTab: 'presets' as LeftTab, solo: false,
   /** open sections by id */
-  sections: Record<string, boolean>
-
-  stage: { w: number; h: number; dpr: number }
-  view: { mode: ViewMode; zoom: number; cx: number; cy: number }
+  sections: { light: true, curve: false, mixer: false, grade: false, detail: false, lens: false, transform: false, effects: false, calibration: false } as Record<string, boolean>,
   /** last non-fit zoom, for the fit/100% toggle */
-  lastZoom: number
-  spaceHeld: boolean
-  altHeld: boolean
+  lastZoom: 1,
+  heal: { mode: 'heal' as HealOp['mode'], size: 0.012, feather: 0.35, opacity: 1 },
+  spotThreshold: 0.5,
+  brush: { size: 0.05, feather: 0.6, flow: 0.8, erase: false },
+  cropOverlay: 'thirds' as CropOverlay,
+}
+const START = {
+  stage: { w: 0, h: 0, dpr: 1 },
+  view: { mode: 'fit' as 'fit' | 'fill' | 'free', zoom: 0.1, cx: 0.5, cy: 0.5 },
+  spaceHeld: false, altHeld: false,
 
   /** temporary replacement for the edit on the main canvas (hover preview) */
-  preview: EditParams | null
+  preview: null as EditParams | null,
   /** preset applied last, so its amount can still be tuned */
-  applied: { photoId: string; preset: Preset; base: EditParams; result: EditParams; amount: number } | null
+  applied: null as { photoId: string; preset: Preset; base: EditParams; result: EditParams; amount: number } | null,
 
-  heal: { mode: 'heal' | 'clone' | 'fill'; size: number; feather: number; opacity: number }
-  pins: boolean
-  hideHeals: boolean
-  spotView: boolean
-  spotThreshold: number
-  blemish: BlemishState
+  pins: true, hideHeals: false, spotView: false,
+  blemish: {
+    scope: 'skin' as 'skin' | 'dust' | 'all', sensitivity: 50, spots: null as BlemishCandidate[] | null, excluded: new Set<number>(),
+    /** source space */
+    region: null as { x: number; y: number; w: number; h: number } | null,
+    drawing: false, busy: false, error: null as string | null,
+  },
 
-  brush: { size: number; feather: number; flow: number; erase: boolean }
-  activeComponentId: string | null
-  maskOverlay: boolean
+  activeComponentId: null as string | null, maskOverlay: false,
   /** true while the overlay flashes or a mask is being painted */
-  maskPeek: boolean
+  maskPeek: false,
   /** hold the canvas at this shape type until the user draws it */
-  drawing: null | { kind: 'linear' | 'radial' | 'object' | 'color' | 'brush'; maskId: string | null; op: 'add' | 'subtract' | 'intersect' }
+  drawing: null as null | { kind: 'linear' | 'radial' | 'object' | 'color' | 'brush'; maskId: string | null; op: MaskComponent['op'] },
 
-  crop: Crop | null
-  cropOverlay: CropOverlay
-  levelTool: boolean
-
-  targeted: Targeted
+  crop: null as Crop | null, levelTool: false,
+  /** drag on the photo to change whatever colour or tone is under the pointer */
+  targeted: null as { kind: 'hue' | 'sat' | 'lum' | 'bw' | 'curve' } | null,
   /** hue channel under the pointer while targeting */
-  hoverChannel: HslChannel | null
-  sharpenView: boolean
-
+  hoverChannel: null as HslChannel | null,
+  sharpenView: false,
+}
+type UiState = typeof KEPT & typeof START & {
   set(p: Partial<UiState>): void
   patch<K extends 'heal' | 'brush' | 'blemish' | 'view'>(k: K, p: Partial<UiState[K]>): void
 }
-
-const KEY = 'ephoto.develop'
-const KEEP = ['left', 'right', 'film', 'leftTab', 'solo', 'sections', 'heal', 'brush', 'cropOverlay', 'spotThreshold', 'lastZoom'] as const
-const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}') } catch { return {} } })()
-
-export const emptyBlemish = (): BlemishState => ({ scope: 'skin', sensitivity: 50, spots: null, excluded: new Set(), region: null, drawing: false, busy: false, error: null })
+const KEEP = Object.keys(KEPT) as (keyof typeof KEPT)[]
 
 export const useUi = create<UiState>((set) => ({
-  left: true, right: true, film: true, leftTab: 'presets', solo: false,
-  sections: { light: true, curve: false, mixer: false, grade: false, detail: false, lens: false, transform: false, effects: false, calibration: false },
-  lastZoom: 1,
-  heal: { mode: 'heal', size: 0.012, feather: 0.35, opacity: 1 },
-  spotThreshold: 0.5,
-  brush: { size: 0.05, feather: 0.6, flow: 0.8, erase: false },
-  cropOverlay: 'thirds',
-  ...saved,
-
-  stage: { w: 0, h: 0, dpr: 1 }, view: { mode: 'fit', zoom: 0.1, cx: 0.5, cy: 0.5 }, spaceHeld: false, altHeld: false,
-  preview: null, applied: null,
-  pins: true, hideHeals: false, spotView: false, blemish: emptyBlemish(),
-  activeComponentId: null, maskOverlay: false, maskPeek: false, drawing: null,
-  crop: null, levelTool: false, targeted: null, hoverChannel: null, sharpenView: false,
-
-  set(p) { set(p) },
+  ...KEPT, ...START, ...stored(KEY, {}),
+  set,
   patch(k, p) { set((s) => ({ [k]: { ...s[k], ...p } }) as Partial<UiState>) },
 }))
 
+
+export const useUiOf = fieldsOf(useUi)
+/** has any of these fields been replaced? */
+export const differ = <T>(a: T, b: T, keys: readonly (keyof T)[]) => keys.some((k) => a[k] !== b[k])
 let t: ReturnType<typeof setTimeout> | undefined
 useUi.subscribe((s, p) => {
-  if (KEEP.every((k) => s[k] === p[k])) return
+  if (!differ(s, p, KEEP)) return
   clearTimeout(t)
-  t = setTimeout(() => { try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(KEEP.map((k) => [k, s[k]])))) } catch { /* private mode */ } }, 300)
+  t = setTimeout(() => store(KEY, Object.fromEntries(KEEP.map((k) => [k, s[k]]))), 300)
 })

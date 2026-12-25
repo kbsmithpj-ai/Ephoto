@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react'
 import { CornerLeftUp, File, Folder } from 'lucide-react'
 import { api } from '../api/client'
-import { useDevelop } from '../state/develop'
 import { useLibrary } from '../state/library'
 import type { FsListing, Photo } from '../types/models'
 import { Button, Dialog, IconButton, TextField } from '../ui/kit'
 import { toast } from '../ui/toast'
-import { dev } from './actions'
+import { dev, reopen } from './actions'
 import './develop.css'
 
 /** Point a moved photo at its new place. Browses folders on this computer. */
@@ -25,12 +24,12 @@ export function LocateDialog({ photo, onClose }: { photo: Photo; onClose(): void
     try {
       const p = await api.locate(photo.id, path.trim())
       useLibrary.getState().upsert([p])
-      if (dev().photoId === p.id) { useDevelop.setState({ photoId: null }); void dev().open(p.id) }
+      if (dev().photoId === p.id) reopen(p.id)
       toast.success(`Found ${p.fileName}`); onClose()
     } catch (e) { setError((e as Error).message); setBusy(false) }
   }
   return (
-    <Dialog title={`Find ${photo.fileName}`} width={560} onClose={onClose} footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!path.trim() || busy} onClick={() => void save()}>Use this file</Button></>}>
+    <Dialog title={`Find ${photo.fileName}`} width={560} onClose={onClose} action={<Button variant="primary" disabled={!path.trim() || busy} onClick={() => void save()}>Use this file</Button>}>
       <div className="dv-form">
         <div className="dv-row"><IconButton label="Up one folder" disabled={!list?.parent} onClick={() => setAt(list!.parent!)}><CornerLeftUp size={15} /></IconButton><span className="dv-path" title={list?.path}>{list?.path ?? '…'}</span></div>
         <div className="dv-files">

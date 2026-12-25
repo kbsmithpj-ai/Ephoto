@@ -1,115 +1,144 @@
 /** All GLSL. Texture rows run top to bottom (row 0 = top of the photo); only the final canvas pass flips. */
-import { filmic, FLAT_WHITE_EV, LAB_TO_LMS, LMS_TO_LAB, LMS_TO_WORK, LUMA, WORK_TO_LMS } from './math'
+import { columns, filmic, FLAT_WHITE_EV, LAB_TO_LMS, LMS_TO_LAB, LMS_TO_WORK, LUMA, TAB_W, WORK_TO_LMS } from './math'
 import type { M3 } from './math'
-import { LENS_N, LENS_R } from './geometry'
+import { LENS_R } from './geometry'
 import { LOOK_LOG } from './types'
 
 const f = (x: number) => { const s = x.toPrecision(9); return /[.e]/.test(s) ? s : s + '.0' }
-const mat = (m: M3) => `mat3(${[0, 3, 6, 1, 4, 7, 2, 5, 8].map((i) => f(m[i])).join(',')})`
+const mat = (m: M3) => `mat3(${columns(m).map(f).join(',')})`
 
 /** end-point corrections of flatCurve() */
 const FLATK = `vec2(${f(0.539 / (filmic(FLAT_WHITE_EV) - 0.461) - 1)}, ${f(0.461 / (0.461 - filmic(-9)) - 1)})`
 
-export const TAB_W = 1024
+/** rows of the lookup table texture */
 export const ROW = { curves: 0, hue: 1, lens: 2, unroll: 3 } as const
-export const TAB_H = 4
 
-const HEAD = `#version 300 es
+/** starts every fragment shader */
+export const HEAD = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D; precision highp sampler3D;
 const vec3 LUMA = vec3(${LUMA.map(f).join(',')});
 const mat3 W2LMS = ${mat(WORK_TO_LMS)}; const mat3 LMS2W = ${mat(LMS_TO_WORK)};
 const mat3 LMS2LAB = ${mat(LMS_TO_LAB)}; const mat3 LAB2LMS = ${mat(LAB_TO_LMS)};
 #define sat(x) clamp(x, 0.0, 1.0)
+#define HERE ivec2(gl_FragCoord.xy)
+layout(location = 0) out vec4 o;
 float lum(vec3 c){ return dot(c, LUMA); }
 vec3 cbrt3(vec3 v){ return sign(v) * pow(abs(v), vec3(1.0 / 3.0)); }
 vec3 toLab(vec3 c){ return LMS2LAB * cbrt3(W2LMS * c); }
 vec3 fromLab(vec3 v){ vec3 l = LAB2LMS * v; return LMS2W * (l * l * l); }
 vec3 enc(vec3 x){ x = max(x, 0.0); return mix(12.92 * x, 1.055 * pow(max(x, 1e-7), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, x)); }
 vec3 dec(vec3 y){ y = max(y, 0.0); return mix(y / 12.92, pow((y + 0.055) / 1.055, vec3(2.4)), step(0.04045, y)); }
-vec4 tab(sampler2D t, int row, float x, int n){ float q = clamp(x, 0.0, 1.0) * float(n - 1); int i = min(int(q), n - 2); return mix(texelFetch(t, ivec2(i, row), 0), texelFetch(t, ivec2(i + 1, row), 0), q - float(i)); }
+float maxc(vec3 v){ return max(v.r, max(v.g, v.b)); }
+float minc(vec3 v){ return min(v.r, min(v.g, v.b)); }
+float bell(float d, float s){ return exp(-0.5 * d * d / (s * s)); }
+/** factor that eases m back below k + r once it passes k */
+float knee(float m, float k, float r){ return (k + r * (1.0 - exp(-(m - k) / r))) / m; }
+/** how far grey y plus colour difference d reaches in the 0..1 cube: above 1 is outside. e keeps black and white finite */
+float extent(vec3 d, float y, float e){ return max(maxc(d) / max(1.0 - y, e), maxc(-d) / max(y, e)); }
 float filmic(float ev){ float up = step(0.0, ev); float span = mix(0.457, 0.544, up); float u = abs(ev) * 0.185 / span; float p = mix(3.0, 4.0, up);
   float g = u / pow(1.0 + pow(u, p), 1.0 / p); return sat(0.461 + (up * 2.0 - 1.0) * span * g); }
 float hash(vec2 p){ vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+/** triangular noise one step of n levels wide, leaving pure black and white alone */
+vec3 dither(vec3 c, vec2 pos, float n){ vec2 g = floor(pos);
+  return c + (vec3(hash(g), hash(g + 71.3), hash(g + 151.7)) + vec3(hash(g + 233.1), hash(g + 311.9), hash(g + 419.3)) - 1.0) * (0.5 / n) * step(0.5 / n, c) * step(c, vec3(1.0 - 0.5 / n)); }
+`
+/** linear lookup in one row of the table texture */
+const TAB = `
+uniform sampler2D uTab;
+vec4 tab(int row, float x){ float q = clamp(x, 0.0, 1.0) * ${f(TAB_W - 1)}; int i = min(int(q), ${TAB_W - 2}); return mix(texelFetch(uTab, ivec2(i, row), 0), texelFetch(uTab, ivec2(i + 1, row), 0), q - float(i)); }
 `
 /** files that arrive already rendered are unrolled to pseudo scene light so tone tools and looks behave the same */
 const UNROLL = `
 uniform bool uFlat;
-vec3 unroll(vec3 c, sampler2D t){ if (!uFlat) return c; vec3 e = enc(clamp(c, 0.0, 1.0));
-  return 0.18 * exp2(vec3(tab(t, ${ROW.unroll}, e.r, ${TAB_W}).r, tab(t, ${ROW.unroll}, e.g, ${TAB_W}).r, tab(t, ${ROW.unroll}, e.b, ${TAB_W}).r)); }
+vec3 unroll(vec3 c){ if (!uFlat) return c; vec3 e = enc(clamp(c, 0.0, 1.0));
+  return 0.18 * exp2(vec3(tab(${ROW.unroll}, e.r).r, tab(${ROW.unroll}, e.g).r, tab(${ROW.unroll}, e.b).r)); }
 `
 const LENS = `
-uniform sampler2D uTab; uniform mat3 uOutToLens; uniform vec2 uHalf;
-vec4 lensTab(float r){ return tab(uTab, ${ROW.lens}, r / ${f(LENS_R)}, ${LENS_N}); }
+uniform mat3 uOutToLens; uniform vec2 uHalf;
+vec4 lensTab(float r){ return tab(${ROW.lens}, r / ${f(LENS_R)}); }
 bool lensPlane(vec2 px, out vec2 p){ vec3 h = uOutToLens * vec3(px, 1.0); p = h.xy / h.z; return h.z > 1e-6; }
 vec2 planeToUv(vec2 p){ return p / uHalf * 0.5 + 0.5; }
 `
-const OUT = `layout(location = 0) out vec4 o;
+/** the whole photo at low resolution, as scene light */
+const LOWRES = TAB + UNROLL + `
+uniform sampler2D uSrc; uniform vec2 uTexel; uniform float uLod;
+vec3 scene(){ vec2 uv = gl_FragCoord.xy * uTexel; vec3 c = vec3(0.0); for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) c += textureLod(uSrc, uv + (vec2(x, y) - 0.5) * 0.5 * uTexel, uLod).rgb; return unroll(c * 0.25); }
 `
+/** a pixel of the region in use; beyond its edge the edge repeats */
+const TAP = `
+uniform sampler2D uTex; uniform ivec2 uReg;
+vec4 tap(ivec2 p){ return texelFetch(uTex, clamp(p, ivec2(0), uReg - 1), 0); }
+`
+/** square-root domain makes shot noise the same size at every brightness; Y / R-G / B-G split */
+const NOISE = TAP + `uniform float uK; const float SPREAD[3] = float[3](0.375, 0.25, 0.0625);
+vec3 stab(vec3 c){ c += uK; return sign(c) * sqrt(abs(c)); }
+vec3 unstab(vec3 v){ return v * abs(v) - uK; }
+vec3 toYC(vec3 v){ return vec3((v.r + 2.0 * v.g + v.b) * 0.25, v.r - v.g, v.b - v.g); }
+vec3 fromYC(vec3 y){ float g = y.x - (y.y + y.z) * 0.25; return vec3(g + y.y, g, g + y.z); }
+`
+const FINE = TAP + `uniform float uBase, uSigS, uSigT; uniform vec2 uTexel; uniform bool uTexture;
+const float E0 = 0.008;
+float P(vec3 c){ return log2(max(lum(c) * uBase, 0.0) + E0); }
+vec4 at(vec2 px){ return textureLod(uTex, clamp(px, vec2(0.5), vec2(uReg) - 0.5) * uTexel, 0.0); }
+`
+/** the mask being added up, at this pixel */
+const WEIGHT = `uniform sampler2D uW; uniform bool uInvert;
+float weight(){ float w = texelFetch(uW, HERE, 0).r; return uInvert ? 1.0 - w : w; }
+`
+export const BRUSH_VERT = `#version 300 es
+precision highp float; layout(location = 0) in vec3 aA; layout(location = 1) in vec3 aB; uniform vec2 uSize; uniform float uR; out vec2 vP; flat out vec3 vA; flat out vec3 vB;
+void main(){ vec2 c = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0; vec2 d = aB.xy - aA.xy; float l = length(d); vec2 u = l > 1e-4 ? d / l : vec2(1.0, 0.0), n = vec2(-u.y, u.x); float r = uR + 1.0;
+  vec2 p = (c.x < 0.0 ? aA.xy - u * r : aB.xy + u * r) + n * c.y * r; vP = p; vA = aA; vB = aB; gl_Position = vec4(p / uSize * 2.0 - 1.0, 0.0, 1.0); }`
 
-// ================================================================ source preparation
-/** exact area average for any (also odd) size: writes one mip level from the level above */
-export const MIP = () => HEAD + OUT + `
-uniform sampler2D uSrc; uniform ivec2 uFrom; uniform ivec2 uTo; uniform int uLevel;
+/** fragment shaders by name, each without HEAD */
+export const FRAG = {
+  // ================================================================ source preparation
+  /** exact area average for any (also odd) size: writes one mip level from the level above */
+  MIP: `uniform sampler2D uSrc; uniform ivec2 uFrom, uTo;
 void main(){
   vec2 k = vec2(uFrom) / vec2(uTo); vec2 a = floor(gl_FragCoord.xy) * k, b = a + k; ivec2 i0 = ivec2(floor(a + 1e-4));
   vec4 s = vec4(0.0); float w = 0.0;
   for (int y = 0; y < 3; y++) for (int x = 0; x < 3; x++) {
     ivec2 q = i0 + ivec2(x, y); vec2 d = min(vec2(q) + 1.0, b) - max(vec2(q), a);
     if (d.x <= 1e-4 || d.y <= 1e-4) continue;
-    float t = d.x * d.y; s += t * texelFetch(uSrc, min(q, uFrom - 1), uLevel); w += t;
+    float t = d.x * d.y; s += t * texelFetch(uSrc, min(q, uFrom - 1), 0); w += t;
   }
   o = s / w;
-}`
-export const COPY_RGB = () => HEAD + OUT + `
-uniform sampler2D uSrc; uniform ivec2 uOff;
-void main(){ vec3 c = texelFetch(uSrc, ivec2(gl_FragCoord.xy) - uOff, 0).rgb; if (any(isnan(c)) || any(isinf(c))) c = vec3(0.0); o = vec4(clamp(c, -4.0, 4000.0), 1.0); }`
-/** heal patch over source: a = blend weight */
-export const PATCH = () => HEAD + OUT + `
-uniform sampler2D uPatch; uniform vec4 uRect;
-void main(){ vec2 uv = (gl_FragCoord.xy - uRect.xy) / uRect.zw; o = texture(uPatch, uv); }`
+}`,
+  COPY_RGB: `uniform sampler2D uSrc; uniform ivec2 uOff;
+void main(){ vec3 c = texelFetch(uSrc, HERE - uOff, 0).rgb; if (any(isnan(c)) || any(isinf(c))) c = vec3(0.0); o = vec4(clamp(c, -4.0, 4000.0), 1.0); }`,
+  /** heal patch over source: a = blend weight */
+  PATCH: `uniform sampler2D uPatch; uniform vec4 uRect;
+void main(){ vec2 uv = (gl_FragCoord.xy - uRect.xy) / uRect.zw; o = texture(uPatch, uv); }`,
 
-// ================================================================ low-res guides (source space, whole photo)
-const SRC_AVG = `
-uniform sampler2D uSrc; uniform vec2 uTexel; uniform float uLod;
-vec3 srcAvg(vec2 uv){ vec3 c = vec3(0.0); for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) c += textureLod(uSrc, uv + (vec2(x, y) - 0.5) * 0.5 * uTexel, uLod).rgb; return c * 0.25; }
-`
-export const GUIDE_LUM = () => HEAD + UNROLL + SRC_AVG + OUT + `
-uniform sampler2D uTab;
-void main(){ vec3 c = unroll(srcAvg(gl_FragCoord.xy * uTexel), uTab); float l = log2(max(lum(c), 2e-5) / 0.18); o = vec4(l, l * l, 0.0, 1.0); }`
-export const BOX_DOWN = () => HEAD + OUT + `
-uniform sampler2D uTex; uniform vec2 uTexel; uniform vec2 uK;
-void main(){ vec2 uv = gl_FragCoord.xy * uTexel; vec4 s = vec4(0.0); for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) s += textureLod(uTex, uv + ((vec2(x, y) + 0.5) / 4.0 - 0.5) * uTexel, 0.0); o = s / 16.0; }`
-export const GAUSS = () => HEAD + OUT + `
-uniform sampler2D uTex; uniform vec2 uDir; uniform vec2 uTexel; uniform float uSigma;
+  // ================================================================ low-res guides (source space, whole photo)
+  GUIDE_LUM: LOWRES + `void main(){ vec3 c = scene(); float l = log2(max(lum(c), 2e-5) / 0.18); o = vec4(l, l * l, 0.0, 1.0); }`,
+  BOX_DOWN: `uniform sampler2D uTex; uniform vec2 uTexel;
+void main(){ vec2 uv = gl_FragCoord.xy * uTexel; vec4 s = vec4(0.0); for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) s += textureLod(uTex, uv + ((vec2(x, y) + 0.5) / 4.0 - 0.5) * uTexel, 0.0); o = s / 16.0; }`,
+  GAUSS: `uniform sampler2D uTex; uniform vec2 uDir, uTexel; uniform float uSigma;
 void main(){ vec2 uv = gl_FragCoord.xy * uTexel; int n = int(ceil(uSigma * 2.6)); vec4 s = textureLod(uTex, uv, 0.0); float w = 1.0;
   // pairs of taps folded into one bilinear fetch
-  for (int i = 1; i <= n; i += 2) { float a = float(i), b = a + 1.0; float wa = exp(-0.5 * a * a / (uSigma * uSigma)), wb = exp(-0.5 * b * b / (uSigma * uSigma)); float t = wa + wb; float d = (a * wa + b * wb) / t;
+  for (int i = 1; i <= n; i += 2) { float a = float(i), b = a + 1.0; float wa = bell(a, uSigma), wb = bell(b, uSigma); float t = wa + wb; float d = (a * wa + b * wb) / t;
     s += t * (textureLod(uTex, uv + uDir * uTexel * d, 0.0) + textureLod(uTex, uv - uDir * uTexel * d, 0.0)); w += 2.0 * t; }
-  o = s / w; }`
-/** guided filter: (mean, mean of squares) -> linear model (a, b) */
-export const GUIDE_AB = () => HEAD + OUT + `
-uniform sampler2D uTex; uniform float uEps;
-void main(){ vec2 m = texelFetch(uTex, ivec2(gl_FragCoord.xy), 0).rg; float v = max(m.g - m.r * m.r, 0.0); float a = v / (v + uEps); o = vec4(a, m.r * (1.0 - a), 0.0, 1.0); }`
-export const HAZE_MIN = () => HEAD + UNROLL + SRC_AVG + OUT + `
-uniform sampler2D uTab; uniform vec3 uAir;
-void main(){ vec3 c = max(unroll(srcAvg(gl_FragCoord.xy * uTexel), uTab), 0.0); vec3 q = c / uAir; o = vec4(min(min(q.r, q.g), min(q.b, 1.0)), sqrt(min(lum(c) / lum(uAir), 2.0)), 0.0, 1.0); }`
-export const HAZE_ERODE = () => HEAD + OUT + `
-uniform sampler2D uTex; uniform ivec2 uDir; uniform int uR; uniform ivec2 uSize; uniform bool uLast;
-void main(){ ivec2 p = ivec2(gl_FragCoord.xy); vec2 c = texelFetch(uTex, p, 0).rg; float m = c.r;
+  o = s / w; }`,
+  /** guided filter: (mean, mean of squares) -> linear model (a, b) */
+  GUIDE_AB: `uniform sampler2D uTex; uniform float uEps;
+void main(){ vec2 m = texelFetch(uTex, HERE, 0).rg; float v = max(m.g - m.r * m.r, 0.0); float a = v / (v + uEps); o = vec4(a, m.r * (1.0 - a), 0.0, 1.0); }`,
+  HAZE_MIN: LOWRES + `uniform vec3 uAir;
+void main(){ vec3 c = max(scene(), 0.0); vec3 q = c / uAir; o = vec4(min(min(q.r, q.g), min(q.b, 1.0)), sqrt(min(lum(c) / lum(uAir), 2.0)), 0.0, 1.0); }`,
+  HAZE_ERODE: `uniform sampler2D uTex; uniform ivec2 uDir, uSize; uniform int uR; uniform bool uLast;
+void main(){ ivec2 p = HERE; vec2 c = texelFetch(uTex, p, 0).rg; float m = c.r;
   for (int i = -uR; i <= uR; i++) m = min(m, texelFetch(uTex, clamp(p + uDir * i, ivec2(0), uSize - 1), 0).r);
-  o = uLast ? vec4(m, c.g, m * c.g, c.g * c.g) : vec4(m, c.g, 0.0, 1.0); }`
-export const HAZE_AB = () => HEAD + OUT + `
-uniform sampler2D uTex;
-void main(){ vec4 m = texelFetch(uTex, ivec2(gl_FragCoord.xy), 0); float v = max(m.a - m.g * m.g, 0.0); float a = (m.b - m.r * m.g) / (v + 0.004); o = vec4(a, m.r - a * m.g, 0.0, 1.0); }`
-/** bright-light extraction for bloom (rgb) and halation (a) */
-export const GLOW_SRC = () => HEAD + UNROLL + SRC_AVG + OUT + `
-uniform sampler2D uTab; uniform mat3 uPre; uniform float uGain;
-void main(){ vec3 c = max(uPre * unroll(srcAvg(gl_FragCoord.xy * uTexel), uTab) * uGain, 0.0); float y = lum(c);
-  float k = smoothstep(0.35, 2.2, y); c *= min(1.0, 6.0 / max(y, 1e-4)); o = vec4(c * k, min(y, 6.0) * smoothstep(0.7, 2.4, y)); }`
+  o = uLast ? vec4(m, c.g, m * c.g, c.g * c.g) : vec4(m, c.g, 0.0, 1.0); }`,
+  HAZE_AB: `uniform sampler2D uTex;
+void main(){ vec4 m = texelFetch(uTex, HERE, 0); float v = max(m.a - m.g * m.g, 0.0); float a = (m.b - m.r * m.g) / (v + 0.004); o = vec4(a, m.r - a * m.g, 0.0, 1.0); }`,
+  /** bright-light extraction for bloom (rgb) and halation (a) */
+  GLOW_SRC: LOWRES + `uniform mat3 uPre; uniform float uGain;
+void main(){ vec3 c = max(uPre * scene() * uGain, 0.0); float y = lum(c);
+  float k = smoothstep(0.35, 2.2, y); c *= min(1.0, 6.0 / max(y, 1e-4)); o = vec4(c * k, min(y, 6.0) * smoothstep(0.7, 2.4, y)); }`,
 
-// ================================================================ 1. geometry
-export const GEO = () => HEAD + UNROLL + LENS + OUT + `
-uniform sampler2D uSrc; uniform vec2 uSrcSize; uniform float uMaxLod; uniform bool uCa;
+  // ================================================================ 1. geometry
+  GEO: TAB + UNROLL + LENS + `uniform sampler2D uSrc; uniform vec2 uSrcSize; uniform float uMaxLod; uniform bool uCa;
 void cr(float t, out vec4 w){ float t2 = t * t, t3 = t2 * t; w = vec4(-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2); }
 /** Catmull-Rom, with ringing held to a sliver beyond the neighbourhood so hard edges against bright light don't get dark rims */
 vec3 cubic(vec2 sp){
@@ -147,52 +176,35 @@ void main(){
     if (uCa && max(dot(dr, dr), dot(db, db)) > 0.36) { c.g = minify(sp, J, lod, vec2(0.0), vec2(0.0)).g; c.r = minify(sr, J, lod, vec2(0.0), vec2(0.0)).r; c.b = minify(sb, J, lod, vec2(0.0), vec2(0.0)).b; }
     else c = minify(sp, J, lod, dr, db);
   }
-  o = vec4(unroll(c, uTab) * lt.a, 1.0);
-}`
+  o = vec4(unroll(c) * lt.a, 1.0);
+}`,
 
-// ================================================================ 2. noise
-/** square-root domain makes shot noise the same size at every brightness; Y / R-G / B-G split */
-const NOISE = `
-uniform float uK; uniform ivec2 uReg;
-vec3 stab(vec3 c){ c += uK; return sign(c) * sqrt(abs(c)); }
-vec3 unstab(vec3 v){ return v * abs(v) - uK; }
-vec3 toYC(vec3 v){ return vec3((v.r + 2.0 * v.g + v.b) * 0.25, v.r - v.g, v.b - v.g); }
-vec3 fromYC(vec3 y){ float g = y.x - (y.y + y.z) * 0.25; return vec3(g + y.y, g, g + y.z); }
-ivec2 cl(ivec2 p, ivec2 n){ return clamp(p, ivec2(0), n - 1); }
-`
-export const NR_CPACK = () => HEAD + NOISE + OUT + `
-uniform sampler2D uTex;
-void main(){ ivec2 p = ivec2(gl_FragCoord.xy) * 2; vec3 s = vec3(0.0); float w = 0.0;
-  for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) { vec4 c = texelFetch(uTex, cl(p + ivec2(x, y), uReg), 0); if (c.a > 0.0) { s += toYC(stab(c.rgb)); w += 1.0; } }
-  o = w > 0.0 ? vec4(s / w, 1.0) : vec4(0.0); }`
-export const NR_CHROMA = () => HEAD + NOISE + OUT + `
-uniform sampler2D uTex; uniform int uStep; uniform float uSc; uniform float uSy;
-void main(){ ivec2 p = ivec2(gl_FragCoord.xy); vec4 c = texelFetch(uTex, p, 0); if (c.a <= 0.0) { o = c; return; }
-  const float h[3] = float[3](0.375, 0.25, 0.0625); vec3 s = vec3(0.0); float W = 0.0;
+  // ================================================================ 2. noise
+  NR_CPACK: NOISE + `void main(){ ivec2 p = HERE * 2; vec3 s = vec3(0.0); float w = 0.0;
+  for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) { vec4 c = tap(p + ivec2(x, y)); if (c.a > 0.0) { s += toYC(stab(c.rgb)); w += 1.0; } }
+  o = w > 0.0 ? vec4(s / w, 1.0) : vec4(0.0); }`,
+  NR_CHROMA: NOISE + `uniform int uStep; uniform float uSc, uSy;
+void main(){ ivec2 p = HERE; vec4 c = texelFetch(uTex, p, 0); if (c.a <= 0.0) { o = c; return; }
+  vec3 s = vec3(0.0); float W = 0.0;
   for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
-    vec4 q = texelFetch(uTex, cl(p + ivec2(x, y) * uStep, uReg), 0); vec3 d = q.xyz - c.xyz;
-    float w = q.a * h[abs(x)] * h[abs(y)] * exp(-dot(d.yz, d.yz) / (uSc * uSc) - d.x * d.x / (uSy * uSy)); s += w * q.xyz; W += w; }
-  o = vec4(c.x, s.yz / W, 1.0); }`
-/** luma + a 3x3 mean of it: comparing means instead of single pixels keeps noise from steering the filter */
-export const NR_LPACK = () => HEAD + NOISE + OUT + `
-uniform sampler2D uTex;
-void main(){ ivec2 p = ivec2(gl_FragCoord.xy); float s = 0.0, y0 = 0.0;
-  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { float v = toYC(stab(texelFetch(uTex, cl(p + ivec2(x, y), uReg), 0).rgb)).x; if (x == 0 && y == 0) y0 = v; s += v * float((2 - abs(x)) * (2 - abs(y))); }
-  o = vec4(y0, s / 16.0, 0.0, 1.0); }`
-export const NR_LUMA = () => HEAD + NOISE + OUT + `
-uniform sampler2D uTex; uniform int uStep; uniform float uH;
-void main(){ ivec2 p = ivec2(gl_FragCoord.xy); vec2 c = texelFetch(uTex, p, 0).rg; const float h[3] = float[3](0.375, 0.25, 0.0625); vec2 s = vec2(0.0); float W = 0.0;
-  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) { vec2 q = texelFetch(uTex, cl(p + ivec2(x, y) * uStep, uReg), 0).rg; float d = (q.g - c.g) / uH; float w = h[abs(x)] * h[abs(y)] * exp(-d * d); s += w * q; W += w; }
-  o = vec4(s / W, 0.0, 1.0); }`
-export const NR_COMBINE = () => HEAD + NOISE + OUT + `
-uniform sampler2D uTex; uniform sampler2D uChroma; uniform sampler2D uLuma; uniform sampler2D uLocal;
-uniform bool uDoC; uniform bool uDoL; uniform float uTc; uniform float uSy; uniform float uTl; uniform vec3 uAmt; /* global, local?, 1/max */ uniform float uDefringe; uniform float uScale; uniform ivec2 uHalfReg;
+    vec4 q = tap(p + ivec2(x, y) * uStep); vec3 d = q.xyz - c.xyz;
+    float w = q.a * SPREAD[abs(x)] * SPREAD[abs(y)] * exp(-dot(d.yz, d.yz) / (uSc * uSc) - d.x * d.x / (uSy * uSy)); s += w * q.xyz; W += w; }
+  o = vec4(c.x, s.yz / W, 1.0); }`,
+  /** luma + a 3x3 mean of it: comparing means instead of single pixels keeps noise from steering the filter */
+  NR_LPACK: NOISE + `void main(){ ivec2 p = HERE; float s = 0.0, y0 = 0.0;
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { float v = toYC(stab(tap(p + ivec2(x, y)).rgb)).x; if (x == 0 && y == 0) y0 = v; s += v * float((2 - abs(x)) * (2 - abs(y))); }
+  o = vec4(y0, s / 16.0, 0.0, 1.0); }`,
+  NR_LUMA: NOISE + `uniform int uStep; uniform float uH;
+void main(){ ivec2 p = HERE; vec2 c = texelFetch(uTex, p, 0).rg; vec2 s = vec2(0.0); float W = 0.0;
+  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) { vec2 q = tap(p + ivec2(x, y) * uStep).rg; float d = (q.g - c.g) / uH; float w = SPREAD[abs(x)] * SPREAD[abs(y)] * exp(-d * d); s += w * q; W += w; }
+  o = vec4(s / W, 0.0, 1.0); }`,
+  NR_COMBINE: NOISE + `uniform sampler2D uChroma, uLuma, uLocal; uniform bool uDoC, uDoL; uniform float uTc, uSy, uTl, uDefringe, uScale; uniform vec3 uAmt /* global, local?, 1/max */; uniform ivec2 uHalfReg;
 void main(){
-  ivec2 p = ivec2(gl_FragCoord.xy); vec4 src = texelFetch(uTex, p, 0); if (src.a <= 0.0) { o = src; return; }
+  ivec2 p = HERE; vec4 src = texelFetch(uTex, p, 0); if (src.a <= 0.0) { o = src; return; }
   vec3 v = toYC(stab(src.rgb));
   if (uDoC) {
     vec2 q = (vec2(p) + 0.5) * 0.5 - 0.5; ivec2 b = ivec2(floor(q)); vec2 t = q - vec2(b); vec2 s = vec2(0.0); float W = 0.0;
-    for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) { vec4 c = texelFetch(uChroma, cl(b + ivec2(x, y), uHalfReg), 0); float d = (c.x - v.x) / uSy;
+    for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) { vec4 c = texelFetch(uChroma, clamp(b + ivec2(x, y), ivec2(0), uHalfReg - 1), 0); float d = (c.x - v.x) / uSy;
       float w = c.a * mix(1.0 - t.x, t.x, float(x)) * mix(1.0 - t.y, t.y, float(y)) * exp(-d * d) + 1e-5 * c.a; s += w * c.yz; W += w; }
     vec2 lo = W > 0.0 ? s / W : v.yz, r = v.yz - lo; float r2 = dot(r, r); v.yz = lo + r * r2 / (r2 + uTc * uTc);
   }
@@ -202,60 +214,50 @@ void main(){
   }
   if (uDefringe > 0.0) {
     float mn = v.x, mx = v.x; int R = max(1, int(ceil(2.5 * uScale)));
-    for (int i = 0; i < 8; i++) { ivec2 e = ivec2(round(vec2(cos(float(i) * 0.7853982), sin(float(i) * 0.7853982)) * float(R))); float y = toYC(stab(texelFetch(uTex, cl(p + e, uReg), 0).rgb)).x; mn = min(mn, y); mx = max(mx, y); }
+    for (int i = 0; i < 8; i++) { ivec2 e = ivec2(round(vec2(cos(float(i) * 0.7853982), sin(float(i) * 0.7853982)) * float(R))); float y = toYC(stab(tap(p + e).rgb)).x; mn = min(mn, y); mx = max(mx, y); }
     float edge = smoothstep(0.08, 0.3, (mx - mn) / max(mx, 0.05)); vec2 c = v.yz / max(v.x, 0.05);
     float purple = smoothstep(0.02, 0.12, min(c.y, c.x + 0.35 * c.y)), green = smoothstep(0.03, 0.14, min(-c.x, -c.y));
     v.yz *= 1.0 - uDefringe * edge * max(purple, green);
   }
   o = vec4(unstab(fromYC(v)), src.a);
-}`
+}`,
 
-// ================================================================ fine detail (sharpening + texture signals), independent of tone sliders
-const FINE = `
-uniform float uBase; uniform ivec2 uReg; uniform vec2 uTexel; uniform float uSigS; uniform float uSigT; uniform bool uTexture;
-const float E0 = 0.008;
-float P(vec3 c){ return log2(max(lum(c) * uBase, 0.0) + E0); }
-vec2 cuv(vec2 px){ return clamp(px, vec2(0.5), vec2(uReg) - 0.5) * uTexel; }
-`
-export const FINE_H = () => HEAD + FINE + OUT + `
-uniform sampler2D uTex;
-void main(){
+  // ================================================================ fine detail (sharpening + texture signals), independent of tone sliders
+  FINE_H: FINE + `void main(){
   vec2 px = gl_FragCoord.xy; float p0 = P(texelFetch(uTex, ivec2(px), 0).rgb); float ss = max(1.0, uSigS / 2.2), st = max(1.0, uSigT / 2.2);
   float a = p0, wa = 1.0, g = p0, wg = 1.0, e = 0.0, we = 0.0;
-  for (int i = 1; i <= 6; i++) { float d = float(i) * ss, w = exp(-0.5 * d * d / (uSigS * uSigS));
-    float l = P(textureLod(uTex, cuv(px - vec2(d, 0.0)), 0.0).rgb), r = P(textureLod(uTex, cuv(px + vec2(d, 0.0)), 0.0).rgb); a += w * (l + r); wa += 2.0 * w;
+  for (int i = 1; i <= 6; i++) { float d = float(i) * ss, w = bell(d, uSigS);
+    float l = P(at(px - vec2(d, 0.0)).rgb), r = P(at(px + vec2(d, 0.0)).rgb); a += w * (l + r); wa += 2.0 * w;
     if (i <= 3) { e += abs(r - l) / float(i); we += 1.0; } }
-  if (uTexture) for (int i = 1; i <= 6; i++) { float d = float(i) * st, k = exp(-0.5 * d * d / (uSigT * uSigT));
-    float l = P(textureLod(uTex, cuv(px - vec2(d, 0.0)), 0.0).rgb), r = P(textureLod(uTex, cuv(px + vec2(d, 0.0)), 0.0).rgb);
+  if (uTexture) for (int i = 1; i <= 6; i++) { float d = float(i) * st, k = bell(d, uSigT);
+    float l = P(at(px - vec2(d, 0.0)).rgb), r = P(at(px + vec2(d, 0.0)).rgb);
     vec2 q = (vec2(l, r) - p0) / 0.7; vec2 w = k * exp(-q * q); g += dot(w, vec2(l, r)); wg += w.x + w.y; }
   o = vec4(a / wa, g / wg, e / we, p0);
-}`
-export const FINE_V = () => HEAD + FINE + OUT + `
-uniform sampler2D uTex; uniform float uDetail; uniform float uMasking; uniform float uSigma; uniform float uHf;
+}`,
+  FINE_V: FINE + `uniform float uDetail, uMasking, uSigma, uHf;
 void main(){
   vec2 px = gl_FragCoord.xy; ivec2 ip = ivec2(px); vec4 c = texelFetch(uTex, ip, 0); float p0 = c.a; float ss = max(1.0, uSigS / 2.2), st = max(1.0, uSigT / 2.2);
   float a = c.r, wa = 1.0, g = c.g, wg = 1.0, e = c.b, we = 1.0, ev = 0.0;
-  for (int i = 1; i <= 6; i++) { float d = float(i) * ss, w = exp(-0.5 * d * d / (uSigS * uSigS));
-    vec4 l = textureLod(uTex, cuv(px - vec2(0.0, d)), 0.0), r = textureLod(uTex, cuv(px + vec2(0.0, d)), 0.0); a += w * (l.r + r.r); wa += 2.0 * w;
+  for (int i = 1; i <= 6; i++) { float d = float(i) * ss, w = bell(d, uSigS);
+    vec4 l = at(px - vec2(0.0, d)), r = at(px + vec2(0.0, d)); a += w * (l.r + r.r); wa += 2.0 * w;
     if (i <= 3) { ev += abs(r.a - l.a) / float(i) / 3.0; e += l.b + r.b; we += 2.0; } }
-  if (uTexture) for (int i = 1; i <= 6; i++) { float d = float(i) * st, k = exp(-0.5 * d * d / (uSigT * uSigT));
-    float l = textureLod(uTex, cuv(px - vec2(0.0, d)), 0.0).g, r = textureLod(uTex, cuv(px + vec2(0.0, d)), 0.0).g;
+  if (uTexture) for (int i = 1; i <= 6; i++) { float d = float(i) * st, k = bell(d, uSigT);
+    float l = at(px - vec2(0.0, d)).g, r = at(px + vec2(0.0, d)).g;
     vec2 q = (vec2(l, r) - c.g) / 0.7; vec2 w = k * exp(-q * q); g += dot(w, vec2(l, r)); wg += w.x + w.y; }
   a /= wa; g /= wg; float grad = length(vec2(e / we, ev));
-  ivec2 m = uReg - 1; float n4 = 0.25 * (texelFetch(uTex, clamp(ip + ivec2(1, 0), ivec2(0), m), 0).a + texelFetch(uTex, clamp(ip - ivec2(1, 0), ivec2(0), m), 0).a + texelFetch(uTex, clamp(ip + ivec2(0, 1), ivec2(0), m), 0).a + texelFetch(uTex, clamp(ip - ivec2(0, 1), ivec2(0), m), 0).a);
+  const ivec2 X = ivec2(1, 0); float n4 = 0.25 * (tap(ip + X).a + tap(ip - X).a + tap(ip + X.yx).a + tap(ip - X.yx).a);
   float lin = max(exp2(p0) - E0, 0.0) / uBase; float sg = 1.44 * uSigma * sqrt(max(lin, 1e-4) / 0.18) / (lin + E0 / uBase);
   float d = (p0 - a) + (p0 - n4) * uHf * uDetail; float core = sg * mix(1.6, 0.25, uDetail); d *= d * d / (d * d + core * core + 1e-9);
   float lim = mix(0.22, 0.75, uDetail); d /= 1.0 + abs(d) / lim;
   float th = uMasking * uMasking * 0.55 + uMasking * 0.05; float mask = uMasking > 0.0 ? smoothstep(th * 0.35, th * 1.1, grad) : 1.0;
   float tx = mix(p0, a, 0.35) - g; tx *= tx * tx / (tx * tx + 0.35 * sg * sg + 1e-9);
   o = vec4(d * mask, tx, mask, 1.0);
-}`
+}`,
 
-// ================================================================ masks
-export const MASK_SHAPE = () => HEAD + LENS + OUT + `
-uniform sampler2D uPix; uniform sampler2D uA; uniform sampler2D uB; uniform int uKind; uniform bool uInvert; uniform vec4 uP; uniform vec4 uQ; uniform vec2 uLong; uniform float uBaseEv; uniform vec3 uSamples[8]; uniform int uCount; uniform float uErase;
+  // ================================================================ masks
+  MASK_SHAPE: TAB + LENS + `uniform sampler2D uPix, uA, uB; uniform int uKind, uCount; uniform bool uInvert; uniform vec4 uP, uQ; uniform vec2 uLong; uniform float uBaseEv, uErase; uniform vec3 uSamples[8];
 void main(){
-  vec2 p; lensPlane(gl_FragCoord.xy, p); vec4 c = texelFetch(uPix, ivec2(gl_FragCoord.xy), 0); if (c.a <= 0.0) { o = vec4(0.0); return; }
+  vec2 p; lensPlane(gl_FragCoord.xy, p); vec4 c = texelFetch(uPix, HERE, 0); if (c.a <= 0.0) { o = vec4(0.0); return; }
   float rd = length(p); vec2 pl = p * lensTab(rd).r; vec2 uv = planeToUv(pl); vec2 q = uv * uLong; float w = 0.0;
   if (uKind == 0) { w = texture(uA, uv).r; float s = texture(uB, uv).r; w = mix(w + s * (1.0 - w), w * (1.0 - s), uErase); }
   else if (uKind == 1) { vec2 a = uP.xy * uLong, d = uP.zw * uLong - a; float t = dot(q - a, d) / max(dot(d, d), 1e-9); w = 1.0 - smoothstep(0.0, 1.0, t); }
@@ -269,37 +271,22 @@ void main(){
     else { w = texture(uA, uv).r; w = smoothstep(0.02, 0.98, w); }
   }
   o = vec4(uInvert ? 1.0 - w : w);
-}`
-export const MASK_ACC = () => HEAD + `
-layout(location = 0) out vec4 o0; layout(location = 1) out vec4 o1; layout(location = 2) out vec4 o2; layout(location = 3) out vec4 o3;
-uniform sampler2D uW; uniform bool uInvert; uniform vec4 uAdj[4];
-void main(){ float w = texelFetch(uW, ivec2(gl_FragCoord.xy), 0).r; if (uInvert) w = 1.0 - w; o0 = uAdj[0] * w; o1 = uAdj[1] * w; o2 = uAdj[2] * w; o3 = uAdj[3] * w; }`
-export const MASK_ACC1 = () => HEAD + OUT + `
-uniform sampler2D uW; uniform bool uInvert; uniform float uAdj;
-void main(){ float w = texelFetch(uW, ivec2(gl_FragCoord.xy), 0).r; o = vec4((uInvert ? 1.0 - w : w) * uAdj); }`
-export const BRUSH_VERT = `#version 300 es
-precision highp float; layout(location = 0) in vec3 aA; layout(location = 1) in vec3 aB; uniform vec2 uSize; uniform float uR; out vec2 vP; flat out vec3 vA; flat out vec3 vB;
-void main(){ vec2 c = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0; vec2 d = aB.xy - aA.xy; float l = length(d); vec2 u = l > 1e-4 ? d / l : vec2(1.0, 0.0), n = vec2(-u.y, u.x); float r = uR + 1.0;
-  vec2 p = (c.x < 0.0 ? aA.xy - u * r : aB.xy + u * r) + n * c.y * r; vP = p; vA = aA; vB = aB; gl_Position = vec4(p / uSize * 2.0 - 1.0, 0.0, 1.0); }`
-export const BRUSH_FRAG = () => HEAD + OUT + `
-in vec2 vP; flat in vec3 vA; flat in vec3 vB; uniform float uR; uniform float uFeather; uniform float uFlow;
+}`,
+  MASK_ACC: WEIGHT + `layout(location = 1) out vec4 o1; layout(location = 2) out vec4 o2; layout(location = 3) out vec4 o3;
+uniform vec4 uAdj[4];
+void main(){ float w = weight(); o = uAdj[0] * w; o1 = uAdj[1] * w; o2 = uAdj[2] * w; o3 = uAdj[3] * w; }`,
+  MASK_ACC1: WEIGHT + `uniform float uAdj; void main(){ o = vec4(weight() * uAdj); }`,
+  BRUSH_FRAG: `in vec2 vP; flat in vec3 vA; flat in vec3 vB; uniform float uR, uFeather, uFlow;
 void main(){ vec2 d = vB.xy - vA.xy; float t = clamp(dot(vP - vA.xy, d) / max(dot(d, d), 1e-6), 0.0, 1.0); float r = distance(vP, vA.xy + d * t);
-  float R = uR, e = max(uFeather * R, 1.0); o = vec4(uFlow * mix(vA.z, vB.z, t) * (1.0 - smoothstep(R - e, R + 0.5, r))); }`
-export const BLIT = () => HEAD + OUT + `
-uniform sampler2D uTex; void main(){ o = texelFetch(uTex, ivec2(gl_FragCoord.xy), 0); }`
+  float R = uR, e = max(uFeather * R, 1.0); o = vec4(uFlow * mix(vA.z, vB.z, t) * (1.0 - smoothstep(R - e, R + 0.5, r))); }`,
+  BLIT: `uniform sampler2D uTex; void main(){ o = texelFetch(uTex, HERE, 0); }`,
 
-// ================================================================ 3-7. tone and colour
-export const MAIN = () => HEAD + LENS + OUT + `
-uniform sampler2D uPix; uniform sampler2D uFine; uniform sampler2D uBaseL; uniform sampler2D uBaseM; uniform sampler2D uHaze; uniform sampler2D uGlow1; uniform sampler2D uGlow2;
-uniform sampler2D uD0; uniform sampler2D uD1; uniform sampler2D uD2; uniform sampler2D uD3; uniform highp sampler3D uLookA; uniform highp sampler3D uLookB;
-uniform bool uMasked; uniform mat3 uPre; uniform float uEv; uniform float uBaseEv;
-uniform vec4 uTone; /* highlights shadows whites blacks */ uniform vec4 uPres; /* contrast texture clarity dehaze */ uniform vec4 uCol; /* vibrance saturation sharpen shadowTint */
-uniform vec3 uAir; uniform vec2 uGlow; /* halation bloom */ uniform bool uHue; uniform bool uBw; uniform bool uCurve; uniform bool uHasFine;
-uniform float uLook; uniform int uLookNA; uniform int uLookNB; uniform bool uFlatBase; uniform bool uLookFlat;
-uniform vec4 uGrade[4]; /* a b lum on */ uniform vec4 uGradeR; /* lo mid hi width */ uniform float uFade;
-uniform vec4 uVig; /* amount roundness highlights on */ uniform vec4 uVigR; uniform vec4 uOutMap; /* output px centre + 1/half size */
+  // ================================================================ 3-7. tone and colour
+  MAIN: TAB + LENS + `uniform sampler2D uPix, uFine, uBaseL, uBaseM, uHaze, uGlow1, uGlow2, uD0, uD1, uD2, uD3; uniform highp sampler3D uLookA, uLookB; uniform bool uMasked, uHue, uBw, uCurve, uHasFine, uFlatBase, uLookFlat;
+uniform mat3 uPre; uniform float uEv, uBaseEv, uLook, uFade;
+uniform vec4 uTone /* highlights shadows whites blacks */, uPres /* contrast texture clarity dehaze */, uCol /* vibrance saturation sharpen shadowTint */, uGrade[4] /* a b lum on */, uGradeR /* lo mid hi width */, uVig /* amount roundness highlights on */, uVigR, uOutMap /* output px centre + 1/half size */;
+uniform vec3 uAir; uniform vec2 uGlow /* halation bloom */; uniform int uLookNA, uLookNB;
 
-float cubicW(float x){ x = abs(x); return x < 1.0 ? (4.0 + x * x * (3.0 * x - 6.0)) / 6.0 : x < 2.0 ? pow(2.0 - x, 3.0) / 6.0 : 0.0; }
 /** B-spline upsampling so low-res glows stay perfectly smooth at 100 % and beyond */
 vec4 smoothTex(sampler2D t, vec2 uv){ vec2 n = vec2(textureSize(t, 0)); vec2 p = uv * n - 0.5, i = floor(p), x = p - i;
   vec2 w0 = (1.0 - x) * (1.0 - x) * (1.0 - x) / 6.0, w1 = (4.0 + x * x * (3.0 * x - 6.0)) / 6.0, w3 = x * x * x / 6.0, w2 = 1.0 - w0 - w1 - w3; vec2 g0 = w0 + w1, g1 = w2 + w3;
@@ -315,7 +302,7 @@ vec3 flatLook(vec3 c){ vec3 e = log2(max(c, 1e-7) / 0.18); return vec3(flat1(e.r
 float ramp(float t, float k){ t = max(t, 0.0); return t * t / (t + k); }
 
 void main(){
-  ivec2 ip = ivec2(gl_FragCoord.xy); vec4 px = texelFetch(uPix, ip, 0); if (px.a <= 0.0) { o = vec4(0.0); return; }
+  ivec2 ip = HERE; vec4 px = texelFetch(uPix, ip, 0); if (px.a <= 0.0) { o = vec4(0.0); return; }
   vec2 lp; lensPlane(gl_FragCoord.xy, lp); lp *= lensTab(length(lp)).r; vec2 uv = planeToUv(lp); float vg = lensTab(length(lp)).a;
   vec4 d0 = vec4(0.0), d1 = d0, d2 = d0, d3 = d0;
   if (uMasked) { d0 = texelFetch(uD0, ip, 0); d1 = texelFetch(uD1, ip, 0); d2 = texelFetch(uD2, ip, 0); d3 = texelFetch(uD3, ip, 0); }
@@ -330,7 +317,7 @@ void main(){
   c = uPre * c * vg * exp2(uEv + d0.x);
   if (uMasked && (d1.z != 0.0 || d1.w != 0.0)) { float y = lum(c); c *= exp2(vec3(0.5 * d1.z + 0.18 * d1.w, -0.28 * d1.w, -0.62 * d1.z + 0.18 * d1.w)); c *= y / max(lum(c), 1e-7) * step(1e-7, y) + step(y, 1e-7); }
   float Y = max(lum(c), 3e-6), L = log2(Y / 0.18), shift = L - Ls;
-  if (uCol.w != 0.0) { float w = smoothstep(1.0, -4.0, L); c.g *= exp2(-0.55 * uCol.w * w); c.rb *= exp2(0.25 * uCol.w * w); }
+  if (uCol.w != 0.0) { float w = 1.0 - smoothstep(-4.0, 1.0, L); c.g *= exp2(-0.55 * uCol.w * w); c.rb *= exp2(0.25 * uCol.w * w); }
 
   // tone from an edge-aware base so detail rides along untouched
   vec2 abL = textureLod(uBaseL, uv, 0.0).rg, abM = textureLod(uBaseM, uv, 0.0).rg; float bL = abL.r * Ls + abL.g + shift, bM = abM.r * Ls + abM.g + shift;
@@ -364,56 +351,51 @@ void main(){
       if (k != 1.0 || dh != 0.0 || dl != 0.0) { float ch = cos(dh), sh = sin(dh); b.yz = mat2(ch, sh, -sh, ch) * b.yz * k; c = fromLab(b * exp2(dl / 3.0)); }
       if (uMasked && (d3.z != 0.0 || d3.w != 0.0)) { vec3 q = toLab(c); float a = min(length(d3.zw), 1.0); q.yz = mix(q.yz, q.yz * 0.45 + d3.zw * 0.24 * q.x, a); c = fromLab(q); }
     }
-    float mn = min(c.r, min(c.g, c.b)), y = max(lum(c), 1e-7); float dd = (y - mn) / y; if (!uFlatBase && dd > 0.94) { float t = (0.94 + 0.06 * (1.0 - exp(-(dd - 0.94) / 0.06))) / dd; c = y + (c - y) * t; } }
+    float mn = minc(c), y = max(lum(c), 1e-7); float dd = (y - mn) / y; if (!uFlatBase && dd > 0.94) c = y + (c - y) * knee(dd, 0.94, 0.06); }
 
   // film look: scene light in, display-encoded out
   vec3 le = sat((log2(max(c, 1e-7) / ${f(LOOK_LOG.grey)}) - ${f(LOOK_LOG.minEv)}) / ${f(LOOK_LOG.maxEv - LOOK_LOG.minEv)}); vec3 e;
   if (uLook == 1.0) e = uLookFlat ? flatLook(c) : look(uLookA, uLookNA, le);
   else { vec3 a = uFlatBase ? flatLook(c) : look(uLookB, uLookNB, le); vec3 b = uLookFlat ? flatLook(c) : look(uLookA, uLookNA, le); e = a + (b - a) * uLook;
-    if (uLook > 1.0) { float y = clamp(lum(e), 0.0, 1.0); vec3 q = e - y; float m = max(max(q.r, max(q.g, q.b)) / max(1.0 - y, 1e-4), max(-q.r, max(-q.g, -q.b)) / max(y, 1e-4)); if (m > 1.0) e = y + q / m; } }
+    if (uLook > 1.0) { float y = clamp(lum(e), 0.0, 1.0); vec3 q = e - y; float m = extent(q, y, 1e-4); if (m > 1.0) e = y + q / m; } }
 
-  if (uCurve) { float lo = min(e.r, min(e.g, e.b)), hi = max(e.r, max(e.g, e.b)); float a = tab(uTab, ${ROW.curves}, lo, ${TAB_W}).a, b = tab(uTab, ${ROW.curves}, hi, ${TAB_W}).a;
-    e = hi - lo < 1e-4 ? e + (a - lo) : a + (e - lo) / (hi - lo) * (b - a); e = vec3(tab(uTab, ${ROW.curves}, e.r, ${TAB_W}).r, tab(uTab, ${ROW.curves}, e.g, ${TAB_W}).g, tab(uTab, ${ROW.curves}, e.b, ${TAB_W}).b); }
+  if (uCurve) { float lo = minc(e), hi = maxc(e); float a = tab(${ROW.curves}, lo).a, b = tab(${ROW.curves}, hi).a;
+    e = hi - lo < 1e-4 ? e + (a - lo) : a + (e - lo) / (hi - lo) * (b - a); e = vec3(tab(${ROW.curves}, e.r).r, tab(${ROW.curves}, e.g).g, tab(${ROW.curves}, e.b).b); }
   if (uGrade[0].w > 0.0) { vec3 b = toLab(dec(e)); float l = b.x; float sh = 1.0 - smoothstep(uGradeR.x - uGradeR.w, uGradeR.x + uGradeR.w, l), hi = smoothstep(uGradeR.z - uGradeR.w, uGradeR.z + uGradeR.w, l), md = max(1.0 - sh - hi, 0.0);
     vec3 a = uGrade[0].xyz * sh + uGrade[1].xyz * md + uGrade[2].xyz * hi + uGrade[3].xyz; b.yz += a.xy * smoothstep(0.0, 0.2, l) * (1.0 - 0.75 * smoothstep(0.88, 1.0, l)); b.x = max(l + a.z * (0.25 + 0.75 * smoothstep(0.0, 0.3, l)) * (a.z > 0.0 ? 1.0 - 0.6 * smoothstep(0.75, 1.0, l) : 1.0), 0.0);
-    vec3 q = fromLab(b); float y = clamp(lum(q), 0.0, 1.0); vec3 d = q - y; float m = max(max(d.r, max(d.g, d.b)) / max(1.0 - y, 1e-4), max(-d.r, max(-d.g, -d.b)) / max(y, 1e-4)); if (m > 0.9) d *= (0.9 + 0.1 * (1.0 - exp(-(m - 0.9) / 0.1))) / m; e = enc(sat(y + d)); }
+    vec3 q = fromLab(b); float y = clamp(lum(q), 0.0, 1.0); vec3 d = q - y; float m = extent(d, y, 1e-4); if (m > 0.9) d *= knee(m, 0.9, 0.1); e = enc(sat(y + d)); }
   if (uFade > 0.0) { vec3 i = 1.0 - sat(e); e += uFade * 0.2 * i * i * i; }
   o = vec4(sat(e), 1.0);
-}`
+}`,
 
-// ================================================================ 8-9. grain, gamut, transfer
-export const FINAL = () => HEAD + OUT + `
-uniform sampler2D uTex; uniform sampler2D uGrain; uniform sampler2D uMask; uniform sampler2D uFine; uniform sampler2D uPix;
-uniform ivec2 uOrg; uniform int uFlipH; uniform mat3 uToOut; uniform vec3 uOutLuma; uniform bool uAdobe; uniform bool uSoft; uniform float uLevels; uniform vec2 uPos; uniform float uS;
-uniform vec4 uGr; /* amount, coarse mix, 1/size, on */ uniform ivec2 uClip; uniform vec4 uOver; uniform int uMode; /* 0 photo 1 mask solo 2 sharpen mask 3 spots */ uniform bool uInvert; uniform float uSpot; uniform ivec2 uReg; uniform bool uOpaque; uniform float uPixelBase;
-vec4 grainAt(vec2 q, float lod){ return textureLod(uGrain, q, lod); }
+  // ================================================================ 8-9. grain, gamut, transfer
+  FINAL: `uniform sampler2D uTex, uGrain, uMask, uFine, uPix; uniform ivec2 uOrg, uClip, uReg; uniform int uFlipH, uMode /* 0 photo 1 sharpen mask 2 spots */; uniform mat3 uToOut; uniform vec3 uOutLuma;
+uniform bool uAdobe, uSoft, uOver, uInvert; uniform float uLevels, uS, uSpot, uPixelBase; uniform vec2 uPos; uniform vec4 uGr /* amount, coarse mix, 1/size, on */;
 float spotP(vec2 p){ return sqrt(max(lum(texelFetch(uPix, clamp(ivec2(p), ivec2(0), uReg - 1), 0).rgb) * uPixelBase, 0.0)); }
 void main(){
-  ivec2 ip = ivec2(gl_FragCoord.xy) - uOrg; if (uFlipH > 0) ip.y = uFlipH - 1 - ip.y; vec4 t = texelFetch(uTex, ip, 0); vec2 pos = vec2(ip) + 0.5 + uPos;
-  if (uMode == 1) { float w = texelFetch(uMask, ip, 0).r; if (uInvert) w = 1.0 - w; o = vec4(vec3(enc(vec3(w * w))), 1.0); return; }
-  if (uMode == 2) { o = vec4(vec3(texelFetch(uFine, ip, 0).b), 1.0); return; }
-  if (uMode == 3) { vec2 p = vec2(ip) + 0.5; float a = 0.0, b = 0.0, r1 = clamp(2.0 * uS, 1.0, 3.0), r2 = clamp(14.0 * uS, 5.0, 16.0); for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) a += spotP(p + vec2(x, y) * r1) / 9.0;
+  ivec2 ip = HERE - uOrg; if (uFlipH > 0) ip.y = uFlipH - 1 - ip.y; vec4 t = texelFetch(uTex, ip, 0); vec2 pos = vec2(ip) + 0.5 + uPos;
+  if (uMode == 1) { o = vec4(vec3(texelFetch(uFine, ip, 0).b), 1.0); return; }
+  if (uMode == 2) { vec2 p = vec2(ip) + 0.5; float a = 0.0, b = 0.0, r1 = clamp(2.0 * uS, 1.0, 3.0), r2 = clamp(14.0 * uS, 5.0, 16.0); for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) a += spotP(p + vec2(x, y) * r1) / 9.0;
     float mn = 9.0, mx = 0.0; for (int i = 0; i < 24; i++) { float g = float(i) * 0.2617994; float v = spotP(p + vec2(cos(g), sin(g)) * r2 * (i % 2 == 0 ? 1.0 : 0.72)); b += v / 24.0; mn = min(mn, v); mx = max(mx, v); }
     float d = abs(a - b) / (b + 0.05); float th = mix(0.09, 0.006, uSpot); float v = smoothstep(th * 0.6, th * 2.2, d); o = vec4(vec3(v), 1.0); return; }
   if (t.a <= 0.0) { o = vec4(0.0, 0.0, 0.0, 1.0); return; }
   vec3 e = t.rgb;
   if (uGr.w > 0.0) { // film grain: density noise fixed to the photo, averaging out naturally when zoomed out
-    vec2 q = pos / uS * uGr.z / 512.0; float lod = max(0.0, log2(uGr.z / uS)); vec2 q2 = mat2(0.7986, 0.6018, -0.6018, 0.7986) * q * 0.83 + 0.37; vec4 a = grainAt(q, lod), b = grainAt(q2, max(lod - 0.27, 0.0));
-    float n = mix(a.r + b.r, a.g + b.g, uGr.y) * 0.7071; vec3 cn = vec3(a.b, b.b, a.a) * 0.7071; float y = sat(lum(e)); float w = sqrt(max(y * (1.0 - y), 0.0)) * 2.0; w = w * mix(1.15, 0.72, y) + 0.05; n = n > 0.0 ? n * (1.0 - 0.25 * y) : n; e = sat(e + uGr.x * w * (n + cn * 0.16 * smoothstep(0.0, 0.02, max(e.r, max(e.g, e.b)) - min(e.r, min(e.g, e.b))))); }
-  vec3 c = uToOut * dec(e); float y = clamp(dot(c, uOutLuma), 0.0, 1.0); vec3 d = c - y; float m = max(max(d.r, max(d.g, d.b)) / max(1.0 - y, 1e-5), max(-d.r, max(-d.g, -d.b)) / max(y, 1e-5));
-  if (uSoft) { if (m > 0.96) d *= (0.96 + 0.04 * (1.0 - exp(-(m - 0.96) / 0.04))) / m; } else if (m > 1.0) d /= m; // finished files keep their edge-of-gamut colours exactly
+    vec2 q = pos / uS * uGr.z / 512.0; float lod = max(0.0, log2(uGr.z / uS)); vec2 q2 = mat2(0.7986, 0.6018, -0.6018, 0.7986) * q * 0.83 + 0.37; vec4 a = textureLod(uGrain, q, lod), b = textureLod(uGrain, q2, max(lod - 0.27, 0.0));
+    float n = mix(a.r + b.r, a.g + b.g, uGr.y) * 0.7071; vec3 cn = vec3(a.b, b.b, a.a) * 0.7071; float y = sat(lum(e)); float w = sqrt(max(y * (1.0 - y), 0.0)) * 2.0; w = w * mix(1.15, 0.72, y) + 0.05; n = n > 0.0 ? n * (1.0 - 0.25 * y) : n; e = sat(e + uGr.x * w * (n + cn * 0.16 * smoothstep(0.0, 0.02, maxc(e) - minc(e)))); }
+  vec3 c = uToOut * dec(e); float y = clamp(dot(c, uOutLuma), 0.0, 1.0); vec3 d = c - y; float m = extent(d, y, 1e-5);
+  if (uSoft) { if (m > 0.96) d *= knee(m, 0.96, 0.04); } else if (m > 1.0) d /= m; // finished files keep their edge-of-gamut colours exactly
   c = sat(y + d); e = uAdobe ? pow(c, vec3(1.0 / 2.19921875)) : enc(c);
-  if (uClip.x > 0 && min(e.r, min(e.g, e.b)) <= 0.0125) e = vec3(0.10, 0.32, 1.0); else if (uClip.y > 0 && max(e.r, max(e.g, e.b)) >= 0.988) e = vec3(1.0, 0.12, 0.10);
-  if (uOver.a > 0.0) { float w = texelFetch(uMask, ip, 0).r; if (uInvert) w = 1.0 - w; e = mix(e, uOver.rgb * (0.35 + 0.65 * lum(e)), sat(w) * uOver.a); }
-  if (uLevels > 0.0) { vec2 g = floor(pos); e += (vec3(hash(g), hash(g + 71.3), hash(g + 151.7)) + vec3(hash(g + 233.1), hash(g + 311.9), hash(g + 419.3)) - 1.0) * (0.5 / uLevels) * step(0.5 / uLevels, e) * step(e, vec3(1.0 - 0.5 / uLevels)); }
+  if (uClip.x > 0 && minc(e) <= 0.0125) e = vec3(0.10, 0.32, 1.0); else if (uClip.y > 0 && maxc(e) >= 0.988) e = vec3(1.0, 0.12, 0.10);
+  if (uOver) { float w = texelFetch(uMask, ip, 0).r; if (uInvert) w = 1.0 - w; e = mix(e, vec3(1.0, 0.13, 0.13) * (0.35 + 0.65 * lum(e)), sat(w) * 0.5); }
+  if (uLevels > 0.0) e = dither(e, pos, uLevels);
   o = vec4(sat(e), 1.0);
-}`
-/** export sharpening on the finished, resized picture: luma only, overshoot limited */
-export const OUT_SHARP = () => HEAD + OUT + `
-uniform sampler2D uTex; uniform ivec2 uReg; uniform float uAmt; uniform float uSig; uniform vec3 uOutLuma; uniform float uLevels; uniform vec2 uPos;
-float Yp(ivec2 p){ return dot(texelFetch(uTex, clamp(p, ivec2(0), uReg - 1), 0).rgb, uOutLuma); }
-void main(){ ivec2 p = ivec2(gl_FragCoord.xy); vec3 c = texelFetch(uTex, p, 0).rgb; float y0 = dot(c, uOutLuma), s = 0.0, W = 0.0, mn = 1.0, mx = 0.0;
-  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) { float v = Yp(p + ivec2(x, y)); float w = exp(-0.5 * float(x * x + y * y) / (uSig * uSig)); s += w * v; W += w; if (abs(x) < 2 && abs(y) < 2) { mn = min(mn, v); mx = max(mx, v); } }
+}`,
+  /** export sharpening on the finished, resized picture: luma only, overshoot limited */
+  OUT_SHARP: TAP + `uniform float uAmt, uSig, uLevels; uniform vec3 uOutLuma; uniform vec2 uPos;
+void main(){ ivec2 p = HERE; vec3 c = texelFetch(uTex, p, 0).rgb; float y0 = dot(c, uOutLuma), s = 0.0, W = 0.0, mn = 1.0, mx = 0.0;
+  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) { float v = dot(tap(p + ivec2(x, y)).rgb, uOutLuma); float w = exp(-0.5 * float(x * x + y * y) / (uSig * uSig)); s += w * v; W += w; if (abs(x) < 2 && abs(y) < 2) { mn = min(mn, v); mx = max(mx, v); } }
   float d = (y0 - s / W) * uAmt; float r = clamp(y0 + d, mn - 0.035, mx + 0.035); c += r - y0;
-  if (uLevels > 0.0) { vec2 g = floor(gl_FragCoord.xy + uPos); c += (vec3(hash(g), hash(g + 71.3), hash(g + 151.7)) + vec3(hash(g + 233.1), hash(g + 311.9), hash(g + 419.3)) - 1.0) * (0.5 / uLevels) * step(0.5 / uLevels, c) * step(c, vec3(1.0 - 0.5 / uLevels)); }
-  o = vec4(sat(c), 1.0); }`
+  if (uLevels > 0.0) c = dither(c, gl_FragCoord.xy + uPos, uLevels);
+  o = vec4(sat(c), 1.0); }`,
+}

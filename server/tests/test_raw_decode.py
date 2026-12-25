@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from _imaging import XYZ_TO_CAM, quadrants, sample, write_dng, write_jpeg
+from _imaging import XYZ_TO_CAM, quadrants, sample, temp_tint_to_mul, write_dng, write_jpeg
 from ephoto import color, encode, raw
 
 
@@ -24,13 +24,13 @@ def home(tmp_path, monkeypatch):
 def test_temp_tint_round_trip():
     for t in (2000, 2850, 4000, 5500, 6507, 12000, 49000):
         for tint in (-150, -20, 0, 35, 150):
-            mul = color.temp_tint_to_mul(t, tint, XYZ_TO_CAM)
-            back = color.temp_tint_to_mul(*color.mul_to_temp_tint(mul, XYZ_TO_CAM), XYZ_TO_CAM)
+            mul = temp_tint_to_mul(t, tint, XYZ_TO_CAM)
+            back = temp_tint_to_mul(*color.mul_to_temp_tint(mul, XYZ_TO_CAM), XYZ_TO_CAM)
             assert np.allclose(back, mul, rtol=1e-4)
 
 
 def test_documented_vectors():
-    m = color.temp_tint_to_mul(5500, 10, XYZ_TO_CAM)
+    m = temp_tint_to_mul(5500, 10, XYZ_TO_CAM)
     assert m == pytest.approx([1.889182, 1, 1.639104], abs=1e-5)
     assert np.allclose(color.cam_to_work(XYZ_TO_CAM) @ np.ones(3), 1)
     t, tint = color.d65_temp_tint()
@@ -101,7 +101,7 @@ def test_info_of_plain_raw(tmp_path):
     p = write_dng(tmp_path / "i.dng", _grey(0.2))
     i = raw.photo_info(p)
     assert i["asShotMul"] == pytest.approx([2, 1, 1 / 0.6], rel=2e-3)
-    assert color.temp_tint_to_mul(i["asShot"]["temp"], i["asShot"]["tint"], i["xyzToCam"]) == pytest.approx(i["asShotMul"], rel=1e-3)
+    assert temp_tint_to_mul(i["asShot"]["temp"], i["asShot"]["tint"], i["xyzToCam"]) == pytest.approx(i["asShotMul"], rel=1e-3)
     assert i["lens"] is None and i["filmSimulation"] == "standard"
     raw.photo_info(p)["exif"].clear()
     assert raw.photo_info(p)["exif"]
@@ -205,7 +205,7 @@ def test_xt3():
     a, i = raw.linear(p, "preview"), raw.photo_info(p)
     assert a.shape == (1707, 2560, 3) and (i["width"], i["height"]) == (6240, 4160)
     assert 0.6 < i["baselineEv"] < 1.2 and i["filmSimulation"] == "classic-chrome" and i["dynamicRange"] == 100
-    assert 4500 < i["asShot"]["temp"] < 5600
+    assert i["asShot"]["temp"] == pytest.approx(5046, abs=2) and i["asShot"]["tint"] == pytest.approx(36.2, abs=0.2)  # with every LibRaw
     assert Image.open(io.BytesIO(raw.embedded_jpeg(p, 512))).size == (512, 341)
 
 

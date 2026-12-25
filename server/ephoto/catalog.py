@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
-import logging
 import os
 import re
 import sqlite3
@@ -15,34 +14,25 @@ import sys
 import threading
 import unicodedata
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 import orjson
 
 from .jobs import UserError
 
-log = logging.getLogger("ephoto")
-
-FLAGS = (None, "pick", "reject")
-LABELS = (None, "red", "yellow", "green", "blue", "purple")
 KEEP_BACKUPS = 14
 
 # (public field, column). Order = SELECT order.
-_FIELDS = [
-    ("id", "id"), ("masterId", "master_id"), ("copyName", "copy_name"), ("path", "path"), ("fileName", "file_name"),
-    ("folder", "folder"), ("ext", "ext"), ("isRaw", "is_raw"), ("missing", "missing"), ("width", "width"), ("height", "height"),
-    ("takenAt", "taken_at"), ("importedAt", "imported_at"), ("importId", "import_id"), ("camera", "camera"), ("lens", "lens"),
-    ("iso", "iso"), ("shutter", "shutter"), ("aperture", "aperture"), ("focal", "focal"), ("filmSimulation", "film_simulation"),
-    ("rating", "rating"), ("flag", "flag"), ("label", "label"), ("keywords", "keywords"), ("title", "title"),
-    ("caption", "caption"), ("copyright", "copyright"), ("edited", "edited"), ("thumbRev", "thumb_rev"), ("aspect", "aspect"),
-]
+_FIELDS = [(f, re.sub("[A-Z]", lambda m: "_" + m[0].lower(), f)) for f in (
+    "id masterId copyName path fileName folder ext isRaw missing width height takenAt importedAt importId camera lens iso shutter aperture focal "
+    "filmSimulation rating flag label keywords title caption copyright edited thumbRev aspect").split()]
 _COL = dict(_FIELDS)
-_BOOL = {"isRaw", "missing", "edited"}
+_BOOL = ("isRaw", "missing", "edited")
 # server-side bookkeeping, not sent to the client
 _PRIVATE = ["path_key", "size", "mtime_ns", "content_hash", "sibling"]
-_ALL_COLS = [c for _, c in _FIELDS] + _PRIVATE
+_SELECT = f"SELECT {','.join([*_COL.values(), *_PRIVATE])} FROM photos"
 
 MIGRATIONS = [
     """
@@ -92,49 +82,54 @@ def content_key(path: str, size: int, mtime_ns: int) -> str:
     return hashlib.sha1(f"{path}|{size}|{mtime_ns}".encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def _public(row: sqlite3.Row) -> dict:
-    p = {f: row[c] for f, c in _FIELDS}
-    for f in _BOOL:
-        p[f] = bool(p[f])
-    p["keywords"] = orjson.loads(p["keywords"])
-    return p
+def path_fields(path: str) -> dict[str, str]:
+    return {"path": path, "fileName": os.path.basename(path), "folder": os.path.dirname(path),
+            "ext": os.path.splitext(path)[1].lower().lstrip(".")}
 
 
-def _clean_keywords(v: Any) -> list[str]:
-    if not isinstance(v, (list, tuple)) or not all(isinstance(k, str) for k in v):
-        raise UserError("Keywords must be a list of words.")
-    return list(dict.fromkeys(k.strip() for k in v if k.strip()))
+def file_facts(st: os.stat_result, content_hash: str) -> dict[str, Any]:
+    """What the catalog keeps about an original to notice when it changes."""
+    return {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "content_hash": content_hash}
+
+
+def _aspect(width: int, height: int) -> float:
+    return width / height if width and height else 1.5
+
+
+def _cells(vals: dict) -> dict[str, Any]:
+    """Public fields and private columns as {column: SQLite value}."""
+    return {_COL.get(k, k): orjson.dumps(v).decode() if k == "keywords" else v for k, v in vals.items()}
+
+
+def _are_words(v: Any) -> bool:
+    return isinstance(v, list) and all(isinstance(k, str) for k in v)
+
+
+# what the client may change: (is this value fine?, what to say if not)
+_EDITABLE: dict[str, tuple[Callable[[Any], bool], str]] = {
+    "rating": (lambda v: type(v) is int and 0 <= v <= 5, "A rating must be a whole number from 0 to 5."),
+    "flag": (lambda v: v in (None, "pick", "reject"), "A flag must be pick, reject or none."),
+    "label": (lambda v: v in (None, "red", "yellow", "green", "blue", "purple"), "That color label doesn’t exist."),
+    **{k: (lambda v: isinstance(v, str), f"The {k} must be text.") for k in ("title", "caption", "copyright")},
+    **{k: (_are_words, "Keywords must be a list of words.") for k in ("keywords", "addKeywords", "removeKeywords")},
+}
 
 
 def validate_meta(s: dict) -> dict:
     """Checks a metadata change from the client; returns it cleaned."""
-    out: dict[str, Any] = {}
     for k, v in s.items():
-        if k == "rating":
-            if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 5:
-                raise UserError("A rating must be a whole number from 0 to 5.")
-        elif k == "flag":
-            if v not in FLAGS:
-                raise UserError("A flag must be pick, reject or none.")
-        elif k == "label":
-            if v not in LABELS:
-                raise UserError("That color label doesn’t exist.")
-        elif k in ("title", "caption", "copyright"):
-            if not isinstance(v, str):
-                raise UserError(f"The {k} must be text.")
-        elif k in ("keywords", "addKeywords", "removeKeywords"):
-            v = _clean_keywords(v)
-        else:
+        if k not in _EDITABLE:
             raise UserError(f"“{k}” can’t be changed.")
-        out[k] = v
-    return out
+        fine, complaint = _EDITABLE[k]
+        if not fine(v):
+            raise UserError(complaint)
+    return {k: [w.strip() for w in v if w.strip()] if isinstance(v, list) else v for k, v in s.items()}
 
 
 class Catalog:
-    def __init__(self, path: str | os.PathLike, backup_dir: str | os.PathLike | None = None):
-        self.path = Path(path)
-        self.backup_dir = Path(backup_dir) if backup_dir else self.path.parent / "backups"
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, path: Path):
+        self.path = path
+        self.backup_dir = path.parent / "backups"
         self._lock = threading.RLock()
         self._db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None, timeout=15)
         self._db.row_factory = sqlite3.Row
@@ -156,7 +151,7 @@ class Catalog:
         self._by_path: dict[str, str] = {}
         self._by_hash: dict[str, set[str]] = {}
         self._copies: dict[str, dict[str, None]] = {}  # master id -> its virtual copies
-        for row in self._db.execute(f"SELECT {','.join(_ALL_COLS)} FROM photos ORDER BY imported_at, rowid"):
+        for row in self._db.execute(f"{_SELECT} ORDER BY imported_at, rowid"):
             self._remember(row)
 
     # ---- plumbing
@@ -188,15 +183,22 @@ class Catalog:
             except BaseException:
                 if self._db.in_transaction:
                     self._db.execute("ROLLBACK")
-                for i in list(self._touched):  # memory follows the database back
-                    if not self._reload([i]):
-                        self._drop(i)
+                self._reload(list(self._touched))  # memory follows the database back
                 raise
 
-    def _remember(self, row: sqlite3.Row) -> dict:
-        self._forget(row["id"])
-        p = _public(row)
-        i = p["id"]
+    def _rows(self, sql: str, *args: Any) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._db.execute(sql, args).fetchall()
+
+    def _run(self, sql: str, *args: Any) -> None:
+        with self._tx() as db:
+            db.execute(sql, args)
+
+    def _remember(self, row: sqlite3.Row) -> None:
+        i = row["id"]
+        self._forget(i)
+        p: dict[str, Any] = {f: row[c] for f, c in _FIELDS}
+        p.update({f: bool(p[f]) for f in _BOOL}, keywords=orjson.loads(p["keywords"]))
         self._photos[i] = p
         self._json[i] = orjson.dumps(p)
         self._priv[i] = {k: row[k] for k in _PRIVATE}
@@ -204,45 +206,36 @@ class Catalog:
             self._copies.setdefault(p["masterId"], {})[i] = None
         else:
             self._by_path[row["path_key"]] = i
-            if row["content_hash"]:
-                self._by_hash.setdefault(row["content_hash"], set()).add(i)
-        return p
+            self._by_hash.setdefault(row["content_hash"], set()).add(i)
 
     def _forget(self, i: str) -> None:
         """Drops the look-ups; the record keeps its place in the list until it is popped or replaced."""
         priv = self._priv.get(i)
         if priv is None:
             return
-        master = self._photos[i]["masterId"]
-        if master in self._copies:
-            self._copies[master].pop(i, None)
-            if not self._copies[master]:
-                del self._copies[master]
+        self._copies.get(self._photos[i]["masterId"], {}).pop(i, None)
         if self._by_path.get(priv["path_key"]) == i:
             del self._by_path[priv["path_key"]]
-        if priv["content_hash"] in self._by_hash:
-            self._by_hash[priv["content_hash"]].discard(i)
-
-    def _drop(self, i: str) -> None:
-        self._forget(i)
-        for d in (self._photos, self._json, self._priv):
-            d.pop(i, None)
+        self._by_hash.get(priv["content_hash"], set()).discard(i)
 
     def _reload(self, ids: Iterable[str]) -> list[dict]:
+        """Brings memory in line with the database. Returns the photos that are still there."""
         out = []
-        for i in list(ids):
+        for i in ids:
             self._touched.add(i)
-            row = self._db.execute(f"SELECT {','.join(_ALL_COLS)} FROM photos WHERE id=?", (i,)).fetchone()
-            if row:
-                out.append(self._remember(row))
+            if row := self._db.execute(f"{_SELECT} WHERE id=?", (i,)).fetchone():
+                self._remember(row)
+                out.append(self._photos[i])
+            else:
+                self._forget(i)
+                for d in (self._photos, self._json, self._priv):
+                    d.pop(i, None)
         return out
 
     def close(self) -> None:
         with self._lock:
-            try:
+            with suppress(sqlite3.Error):
                 self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            except sqlite3.Error:
-                pass
             self._db.close()
 
     def backup(self, tag: str | None = None) -> Path | None:
@@ -272,10 +265,6 @@ class Catalog:
         with self._lock:
             return b"[" + b",".join(self._json.values()) + b"]"
 
-    def json_of(self, ids: Iterable[str]) -> bytes:
-        with self._lock:
-            return b"[" + b",".join(self._json[i] for i in ids if i in self._json) + b"]"
-
     def photo(self, i: str) -> dict:
         p = self._photos.get(i)
         if p is None:
@@ -294,27 +283,29 @@ class Catalog:
         with self._lock:
             return self._photos.get(self._by_path.get(path_key(path), ""))
 
-    def find_hash(self, content_hash: str | None) -> list[dict]:
+    def find_hash(self, content_hash: str) -> list[dict]:
         with self._lock:
-            return [self._photos[i] for i in self._by_hash.get(content_hash or "", ())]
+            return [self._photos[i] for i in self._by_hash.get(content_hash, ())]
 
     def copies(self, i: str) -> list[dict]:
         with self._lock:
             out = [self._photos[j] for j in self._copies.get(i, ())]
         return sorted(out, key=lambda p: (len(p["copyName"] or ""), p["copyName"] or ""))  # Copy 2 before Copy 10
 
+    def family(self, i: str) -> list[str]:
+        """A photo's master and all its virtual copies: the records that share one file."""
+        master = self.photo(i)["masterId"] or i
+        return [master, *(p["id"] for p in self.copies(master))]
+
     def content_key(self, i: str) -> str:
         p, v = self.photo(i), self._priv[i]
         return content_key(p["path"], v["size"], v["mtime_ns"])
 
     # ---- photos: write
-    def _insert(self, rec: dict, priv: dict) -> None:
-        vals = []
-        for f, _ in _FIELDS:
-            v = rec[f]
-            vals.append(orjson.dumps(v).decode() if f == "keywords" else int(v) if f in _BOOL else v)
-        vals += [priv.get(k) for k in _PRIVATE]
-        self._db.execute(f"INSERT INTO photos({','.join(_ALL_COLS)}) VALUES({','.join('?' * len(_ALL_COLS))})", vals)
+    def _insert(self, rec: dict, priv: dict) -> dict:
+        row = _cells({**rec, **priv})
+        self._db.execute(f"INSERT INTO photos({','.join(row)}) VALUES({','.join('?' * len(row))})", list(row.values()))
+        return self._reload([rec["id"]])[0]
 
     def add_photos(self, recs: list[tuple[dict, dict]]) -> list[dict]:
         """Each item is (photo fields, private fields). Files already in the catalog are left out of the result."""
@@ -322,91 +313,64 @@ class Catalog:
         with self._tx():
             for rec, priv in recs:
                 key = path_key(rec["path"])
-                if key in self._by_path:
-                    continue
-                full = {
-                    "id": new_id(), "masterId": None, "copyName": None, "fileName": os.path.basename(rec["path"]),
-                    "folder": os.path.dirname(rec["path"]), "ext": os.path.splitext(rec["path"])[1].lower().lstrip("."),
-                    "isRaw": False, "missing": False, "width": 0, "height": 0, "takenAt": None, "importedAt": now_iso(), "importId": "",
-                    "camera": None, "lens": None, "iso": None, "shutter": None, "aperture": None, "focal": None, "filmSimulation": None,
-                    "rating": 0, "flag": None, "label": None, "keywords": [], "title": "", "caption": "", "copyright": "",
-                    "edited": False, "thumbRev": 1, **rec,
-                }
-                full["aspect"] = full["width"] / full["height"] if full["width"] and full["height"] else 1.5
-                self._insert(full, {**priv, "path_key": key})
-                added += self._reload([full["id"]])
+                if key not in self._by_path:
+                    full = {"id": new_id(), **path_fields(rec["path"]), "isRaw": False, "importedAt": now_iso(), "importId": "",
+                            "aspect": _aspect(rec["width"], rec["height"]), **rec}
+                    added.append(self._insert(full, {**priv, "path_key": key}))
         return added
 
     def patch_photos(self, ids: list[str], change: dict) -> list[dict]:
         change = validate_meta(change)
-        add, remove = change.pop("addKeywords", []), set(change.pop("removeKeywords", []))
-        with self._tx() as db:
-            ids = [i for i in dict.fromkeys(ids) if i in self._photos]
-            for i in ids:
-                vals = dict(change)
-                if add or remove or "keywords" in vals:
-                    base = vals.get("keywords", self._photos[i]["keywords"])
-                    vals["keywords"] = orjson.dumps([k for k in dict.fromkeys([*base, *add]) if k not in remove]).decode()
-                if vals:
-                    db.execute(f"UPDATE photos SET {','.join(_COL[k] + '=?' for k in vals)} WHERE id=?", (*vals.values(), i))
-            return self._reload(ids)
+        add, remove = change.pop("addKeywords", []), change.pop("removeKeywords", [])
+        with self._tx():
+            out = []
+            for i in dict.fromkeys(ids):
+                if i in self._photos:
+                    words = [*change.get("keywords", self._photos[i]["keywords"]), *add]
+                    out.append(self.update(i, **{**change, "keywords": [k for k in dict.fromkeys(words) if k not in remove]}))
+            return out
 
     def update(self, i: str, **vals: Any) -> dict:
         """Internal update by public field name or private column name."""
         self.photo(i)
-        cols = {_COL.get(k, k): int(v) if isinstance(v, bool) else v for k, v in vals.items()}
+        cells = _cells(vals)
         with self._tx() as db:
-            db.execute(f"UPDATE photos SET {','.join(c + '=?' for c in cols)} WHERE id=?", (*cols.values(), i))
+            db.execute(f"UPDATE photos SET {','.join(c + '=?' for c in cells)} WHERE id=?", (*cells.values(), i))
             return self._reload([i])[0]
 
     def set_missing(self, changes: dict[str, bool]) -> list[dict]:
-        with self._tx() as db:
-            ids = [i for i, m in changes.items() if i in self._photos and self._photos[i]["missing"] != m]
-            db.executemany("UPDATE photos SET missing=? WHERE id=?", [(int(changes[i]), i) for i in ids])
-            return self._reload(ids)
+        with self._tx():
+            return [self.update(i, missing=m) for i, m in changes.items() if i in self._photos and self._photos[i]["missing"] != m]
 
     def relink(self, i: str, path: str, **extra: Any) -> list[dict]:
         """Points a master photo and all its virtual copies at a new file."""
         with self._tx():
-            other = self.find_path(path)
-            master = self.photo(i)["masterId"] or i
-            if other and other["id"] != master:
+            other, ids = self.find_path(path), self.family(i)
+            if other and other["id"] != ids[0]:
                 raise UserError(f"{os.path.basename(path)} is already in the library as another photo.", 409)
-            ids = [master, *(p["id"] for p in self.copies(master))]
-            if extra.get("content_hash") and extra["content_hash"] != self._priv[master]["content_hash"]:
+            if extra.get("content_hash") not in (None, self._priv[ids[0]]["content_hash"]):
                 extra["thumbRev"] = max(self._photos[j]["thumbRev"] for j in ids) + 1  # a different picture
-            out = []
-            for j in ids:
-                out.append(self.update(j, path=path, fileName=os.path.basename(path), folder=os.path.dirname(path), missing=False,
-                                       ext=os.path.splitext(path)[1].lower().lstrip("."), path_key=path_key(path), **extra))
-            return out
+            return [self.update(j, **path_fields(path), path_key=path_key(path), missing=False, **extra) for j in ids]
 
     def retire(self, i: str) -> list[dict]:
         """Another picture now has this photo's file name: keep the record, its edits and copies as a missing photo, off that path."""
         with self._tx():
-            master = self.photo(i)["masterId"] or i
-            p = self._photos[master]
-            path = os.path.join(p["folder"], f".replaced-{master[:8]}", p["fileName"])  # never exists; "Find original file" sets a real one
-            return [self.update(j, path=path, path_key=path_key(path), missing=True) for j in (master, *(q["id"] for q in self.copies(master)))]
+            ids = self.family(i)
+            p = self._photos[ids[0]]
+            path = os.path.join(p["folder"], f".replaced-{ids[0][:8]}", p["fileName"])  # never exists; "Find original file" sets a real one
+            return [self.update(j, path=path, path_key=path_key(path), missing=True) for j in ids]
 
     def remove(self, ids: list[str]) -> tuple[list[str], list[dict]]:
         """Forgets photos. If a master goes but its copies stay, the oldest copy takes its place.
         Returns (removed ids, records that changed as a result)."""
         with self._tx() as db:
-            gone = [i for i in dict.fromkeys(ids) if i in self._photos]
-            goneset, changed = set(gone), []
+            gone, changed = [i for i in dict.fromkeys(ids) if i in self._photos], []
             for i in gone:
-                if self._photos[i]["masterId"] is None:
-                    changed.append([p["id"] for p in self.copies(i) if p["id"] not in goneset])
-            for i in gone:
+                heirs = [p["id"] for p in self.copies(i) if p["id"] not in gone]
                 db.execute("DELETE FROM photos WHERE id=?", (i,))
-                self._touched.add(i)
-                self._drop(i)
-            for heirs in changed:
-                if heirs:
-                    db.execute("UPDATE photos SET master_id=NULL WHERE id=?", (heirs[0],))
-                    db.executemany("UPDATE photos SET master_id=? WHERE id=?", [(heirs[0], j) for j in heirs[1:]])
-            return gone, self._reload(j for heirs in changed for j in heirs)
+                self._reload([i])
+                changed += [self.update(j, masterId=None if j == heirs[0] else heirs[0]) for j in heirs]
+            return gone, changed
 
     def virtual_copy(self, i: str) -> dict:
         with self._tx() as db:
@@ -414,30 +378,22 @@ class Catalog:
             master = src["masterId"] or i
             used = [int(m[1]) for p in self.copies(master) if (m := re.fullmatch(r"Copy (\d+)", p["copyName"] or ""))]
             rec = {**src, "id": new_id(), "masterId": master, "copyName": f"Copy {max(used, default=0) + 1}", "thumbRev": 1}
-            self._insert(rec, self._priv[i])
+            copy = self._insert(rec, self._priv[i])
             db.execute("INSERT INTO edits SELECT ?, edit, ? FROM edits WHERE photo_id=?", (rec["id"], now_iso(), i))
-            return self._reload([rec["id"]])[0]
+            return copy
 
     # ---- edits. The JSON text is passed through untouched.
     def edits_json(self, ids: list[str]) -> bytes:
         """{"id": edit|null, ...} without parsing any edit."""
-        out = []
         with self._lock:
-            for i in dict.fromkeys(ids):
-                if i in self._photos:
-                    row = self._db.execute("SELECT edit FROM edits WHERE photo_id=?", (i,)).fetchone()
-                    out.append(orjson.dumps(i) + b":" + (row[0].encode() if row else b"null"))
-        return b"{" + b",".join(out) + b"}"
+            return b"{" + b",".join(orjson.dumps(i) + b":" + self.edit_json(i) for i in dict.fromkeys(ids) if i in self._photos) + b"}"
 
     def edit_json(self, i: str) -> bytes:
         self.photo(i)
-        with self._lock:
-            row = self._db.execute("SELECT edit FROM edits WHERE photo_id=?", (i,)).fetchone()
-        return row[0].encode() if row else b"null"
+        rows = self._rows("SELECT edit FROM edits WHERE photo_id=?", i)
+        return rows[0]["edit"].encode() if rows else b"null"
 
     def put_edits(self, edits: dict[str, dict | None]) -> list[dict]:
-        if any(e is not None and not isinstance(e, dict) for e in edits.values()):
-            raise UserError("Those edit settings aren’t in a form Ephoto understands.")
         with self._tx() as db:
             now, ids = now_iso(), [i for i in edits if i in self._photos]
             for i in ids:
@@ -445,67 +401,53 @@ class Catalog:
                 if e is None:
                     db.execute("DELETE FROM edits WHERE photo_id=?", (i,))
                     if p["edited"]:  # back to the camera's own picture
-                        db.execute("UPDATE photos SET edited=0, thumb_rev=thumb_rev+1, aspect=? WHERE id=?",
-                                   (p["width"] / p["height"] if p["height"] else 1.5, i))
+                        self.update(i, edited=False, thumbRev=p["thumbRev"] + 1, aspect=_aspect(p["width"], p["height"]))
                 else:
-                    db.execute("INSERT INTO edits VALUES(?,?,?) ON CONFLICT(photo_id) DO UPDATE SET edit=excluded.edit, updated_at=excluded.updated_at",
-                               (i, orjson.dumps(e).decode(), now))
+                    db.execute("INSERT OR REPLACE INTO edits VALUES(?,?,?)", (i, orjson.dumps(e).decode(), now))
                     if not p["edited"]:
-                        db.execute("UPDATE photos SET edited=1 WHERE id=?", (i,))
-            return self._reload(ids)
+                        self.update(i, edited=True)
+            return [self._photos[i] for i in ids]
 
     def snapshots(self, i: str) -> list[dict]:
         self.photo(i)
-        with self._lock:
-            rows = self._db.execute("SELECT * FROM snapshots WHERE photo_id=? ORDER BY created_at DESC, rowid DESC", (i,)).fetchall()
-        return [self._snap(r) for r in rows]
-
-    @staticmethod
-    def _snap(r: sqlite3.Row) -> dict:
-        return {"id": r["id"], "photoId": r["photo_id"], "name": r["name"], "createdAt": r["created_at"], "edit": orjson.loads(r["edit"])}
+        return [{**dict(r), "edit": orjson.loads(r["edit"])} for r in self._rows(
+            "SELECT id, photo_id photoId, name, created_at createdAt, edit FROM snapshots WHERE photo_id=? ORDER BY created_at DESC, rowid DESC", i)]
 
     def add_snapshot(self, i: str, name: str, edit: dict) -> dict:
         self.photo(i)
         snap = {"id": new_id(), "photoId": i, "name": name.strip() or "Snapshot", "createdAt": now_iso(), "edit": edit}
-        with self._tx() as db:
-            db.execute("INSERT INTO snapshots(id,photo_id,name,created_at,edit) VALUES(?,?,?,?,?)",
-                       (snap["id"], i, snap["name"], snap["createdAt"], orjson.dumps(edit).decode()))
+        self._run("INSERT INTO snapshots(id,photo_id,name,created_at,edit) VALUES(?,?,?,?,?)",
+                  snap["id"], i, snap["name"], snap["createdAt"], orjson.dumps(edit).decode())
         return snap
 
     def delete_snapshot(self, i: str, sid: str) -> None:
-        with self._tx() as db:
-            db.execute("DELETE FROM snapshots WHERE id=? AND photo_id=?", (sid, i))
+        self._run("DELETE FROM snapshots WHERE id=? AND photo_id=?", sid, i)
 
     # ---- collections
-    def _collection(self, r: sqlite3.Row) -> dict:
-        ids = [x[0] for x in self._db.execute("SELECT photo_id FROM collection_photos WHERE collection_id=? ORDER BY seq", (r["id"],))]
-        return {"id": r["id"], "name": r["name"], "kind": r["kind"], "rules": orjson.loads(r["rules"]) if r["rules"] else None,
-                "photoIds": ids, "createdAt": r["created_at"]}
-
-    def collections(self) -> list[dict]:
+    def collections(self, cid: str | None = None) -> list[dict]:
+        """All collections, or only the one with that id."""
         with self._lock:
-            return [self._collection(r) for r in self._db.execute("SELECT * FROM collections ORDER BY name COLLATE NOCASE").fetchall()]
+            return [{**dict(r), "rules": orjson.loads(r["rules"] or "null"), "photoIds": [
+                x["photo_id"] for x in self._rows("SELECT photo_id FROM collection_photos WHERE collection_id=? ORDER BY seq", r["id"])]}
+                for r in self._rows("SELECT id, name, kind, rules, created_at createdAt FROM collections WHERE id=ifnull(?,id) ORDER BY name COLLATE NOCASE", cid)]
 
     def collection(self, cid: str) -> dict:
-        with self._lock:
-            r = self._db.execute("SELECT * FROM collections WHERE id=?", (cid,)).fetchone()
-            if r is None:
-                raise UserError("That collection no longer exists.", 404)
-            return self._collection(r)
+        if found := self.collections(cid):
+            return found[0]
+        raise UserError("That collection no longer exists.", 404)
 
     def save_collection(self, c: dict) -> dict:
         with self._tx() as db:
             cid = c.get("id") or new_id()
-            old = db.execute("SELECT * FROM collections WHERE id=?", (cid,)).fetchone()
-            name = str(c.get("name") or (old["name"] if old else "")).strip()
+            old = next(iter(self.collections(cid)), {"name": "", "kind": "manual", "rules": None})
+            name, kind = str(c.get("name") or old["name"]).strip(), c.get("kind") or old["kind"]
             if not name:
                 raise UserError("A collection needs a name.")
-            kind = c.get("kind") or (old["kind"] if old else "manual")
             if kind not in ("manual", "smart"):
                 raise UserError("A collection is either manual or smart.")
-            rules = (orjson.dumps(c["rules"]).decode() if c["rules"] is not None else None) if "rules" in c else (old["rules"] if old else None)
+            rules = c.get("rules", old["rules"])
             db.execute("INSERT INTO collections VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=excluded.kind, rules=excluded.rules",
-                       (cid, name, kind, rules, now_iso()))
+                       (cid, name, kind, None if rules is None else orjson.dumps(rules).decode(), now_iso()))
             if c.get("photoIds") is not None:
                 db.execute("DELETE FROM collection_photos WHERE collection_id=?", (cid,))
                 self._add_to(cid, c["photoIds"])
@@ -523,51 +465,37 @@ class Catalog:
             return self.collection(cid)
 
     def delete_collection(self, cid: str) -> None:
-        with self._tx() as db:
-            db.execute("DELETE FROM collections WHERE id=?", (cid,))
+        self._run("DELETE FROM collections WHERE id=?", cid)
 
     # ---- presets and recipes: named JSON documents
     def docs(self, table: str) -> list[dict]:
-        assert table in ("presets", "recipes")
-        with self._lock:
-            return [orjson.loads(r[0]) for r in self._db.execute(f"SELECT data FROM {table} ORDER BY rowid").fetchall()]
+        return [orjson.loads(r["data"]) for r in self._rows(f"SELECT data FROM {table} ORDER BY rowid")]
 
     def save_doc(self, table: str, d: dict) -> dict:
-        assert table in ("presets", "recipes")
         if not str(d.get("name") or "").strip():
             raise UserError(f"A {table[:-1]} needs a name.")
         d = {**d, "id": d.get("id") or new_id(), "builtin": False}
-        with self._tx() as db:
-            db.execute(f"INSERT INTO {table} VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
-                       (d["id"], orjson.dumps(d).decode(), now_iso()))
+        self._run(f"INSERT INTO {table} VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data", d["id"], orjson.dumps(d).decode(), now_iso())
         return d
 
     def delete_doc(self, table: str, i: str) -> None:
-        assert table in ("presets", "recipes")
-        with self._tx() as db:
-            db.execute(f"DELETE FROM {table} WHERE id=?", (i,))
+        self._run(f"DELETE FROM {table} WHERE id=?", i)
 
     # ---- LUT index (the .cube files live in luts/)
     def luts(self) -> list[dict]:
-        with self._lock:
-            return [{"id": r["id"], "name": r["name"], "size": r["size"]} for r in
-                    self._db.execute("SELECT * FROM luts ORDER BY name COLLATE NOCASE").fetchall()]
+        return [dict(r) for r in self._rows("SELECT id, name, size FROM luts ORDER BY name COLLATE NOCASE")]
 
     def add_lut(self, i: str, name: str, size: int) -> dict:
-        with self._tx() as db:
-            db.execute("INSERT INTO luts VALUES(?,?,?,?)", (i, name, size, now_iso()))
+        self._run("INSERT INTO luts VALUES(?,?,?,?)", i, name, size, now_iso())
         return {"id": i, "name": name, "size": size}
 
     def delete_lut(self, i: str) -> None:
-        with self._tx() as db:
-            db.execute("DELETE FROM luts WHERE id=?", (i,))
+        self._run("DELETE FROM luts WHERE id=?", i)
 
     # ---- settings
     def settings(self) -> dict:
-        with self._lock:
-            return {r["key"]: orjson.loads(r["value"]) for r in self._db.execute("SELECT * FROM settings").fetchall()}
+        return {r["key"]: orjson.loads(r["value"]) for r in self._rows("SELECT * FROM settings")}
 
     def save_settings(self, s: dict) -> None:
         with self._tx() as db:
-            db.executemany("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                           [(k, orjson.dumps(v).decode()) for k, v in s.items()])
+            db.executemany("INSERT OR REPLACE INTO settings VALUES(?,?)", [(k, orjson.dumps(v).decode()) for k, v in s.items()])

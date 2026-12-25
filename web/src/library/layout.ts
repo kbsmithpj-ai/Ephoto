@@ -1,7 +1,7 @@
 /** Grid geometry. Pure, so 10k photos can be laid out in a few ms and hit-tested without the DOM. */
 export interface Cell { id: string; index: number; x: number; w: number }
 export interface Row { y: number; h: number; imgH: number; cells: Cell[] }
-export interface GridLayout { rows: Row[]; height: number; rowOf: Map<string, number> }
+export interface GridLayout { rows: Row[]; rowOf: Map<string, number> }
 export interface LayoutOptions { width: number; size: number; gap: number; footer: number }
 
 const clampAspect = (a: number) => Math.min(3.4, Math.max(0.4, a > 0 && Number.isFinite(a) ? a : 1.5))
@@ -33,7 +33,7 @@ export function justified(items: { id: string; aspect: number }[], o: LayoutOpti
     } else sum += a
   }
   if (from < items.length) close(items.length, sum, false)
-  return { rows, height: Math.max(0, y - o.gap), rowOf }
+  return { rows, rowOf }
 }
 
 /** equal cells */
@@ -46,7 +46,7 @@ export function uniform(items: { id: string }[], o: LayoutOptions): GridLayout {
     for (const c of cells) rowOf.set(c.id, rows.length)
     rows.push({ y: rows.length * (h + o.gap), h, imgH, cells })
   }
-  return { rows, height: Math.max(0, rows.length * (h + o.gap) - o.gap), rowOf }
+  return { rows, rowOf }
 }
 
 /** ids of cells touching the rectangle (content coordinates) */

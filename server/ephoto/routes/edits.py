@@ -3,72 +3,58 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Body
 from pydantic import BaseModel
 
-from .common import JSONBytes, svc
+from .common import JSONBytes, Svc
 
 router = APIRouter()
 
 
-class Edit(BaseModel):
+class Edit(BaseModel):  # not a Body parameter: older versions of FastAPI take the null that resets a photo for a missing field
     edit: dict[str, Any] | None
 
 
-class Ids(BaseModel):
-    ids: list[str]
-
-
-class Edits(BaseModel):
-    edits: dict[str, dict[str, Any] | None]
-
-
-class NewSnapshot(BaseModel):
-    name: str
-    edit: dict[str, Any]
-
-
 @router.get("/photos/{photo_id}/edit")
-def get_edit(request: Request, photo_id: str) -> JSONBytes:
-    return JSONBytes(b'{"edit":' + svc(request).catalog.edit_json(photo_id) + b"}")
+def get_edit(s: Svc, photo_id: str) -> JSONBytes:
+    return JSONBytes(b'{"edit":' + s.catalog.edit_json(photo_id) + b"}")
+
+
+def _save(s: Svc, edits: dict[str, dict | None]) -> list[dict]:
+    photos = s.catalog.put_edits(edits)
+    for p in photos:
+        if edits[p["id"]] is None:
+            s.thumbs.drop_rendered(p["id"])
+    return photos
 
 
 @router.put("/photos/{photo_id}/edit")
-def put_edit(request: Request, photo_id: str, body: Edit) -> JSONBytes:
-    c = svc(request).catalog
-    c.photo(photo_id)
-    c.put_edits({photo_id: body.edit})
-    if body.edit is None:
-        svc(request).thumbs.drop_rendered(photo_id)
-    return JSONBytes(c.photo(photo_id))
+def put_edit(s: Svc, photo_id: str, body: Edit) -> JSONBytes:
+    s.catalog.photo(photo_id)
+    return JSONBytes(_save(s, {photo_id: body.edit})[0])
 
 
 @router.post("/edits/get")
-def get_edits(request: Request, body: Ids) -> JSONBytes:
-    return JSONBytes(svc(request).catalog.edits_json(body.ids))
+def get_edits(s: Svc, ids: list[str] = Body(embed=True)) -> JSONBytes:
+    return JSONBytes(s.catalog.edits_json(ids))
 
 
 @router.post("/edits/put")
-def put_edits(request: Request, body: Edits) -> JSONBytes:
-    s = svc(request)
-    ids = [p["id"] for p in s.catalog.put_edits(body.edits)]
-    for i in ids:
-        if body.edits[i] is None:
-            s.thumbs.drop_rendered(i)
-    return JSONBytes(s.catalog.json_of(ids))
+def put_edits(s: Svc, edits: dict[str, dict[str, Any] | None] = Body(embed=True)) -> JSONBytes:
+    return JSONBytes(_save(s, edits))
 
 
 @router.get("/photos/{photo_id}/snapshots")
-def snapshots(request: Request, photo_id: str) -> JSONBytes:
-    return JSONBytes(svc(request).catalog.snapshots(photo_id))
+def snapshots(s: Svc, photo_id: str) -> JSONBytes:
+    return JSONBytes(s.catalog.snapshots(photo_id))
 
 
 @router.post("/photos/{photo_id}/snapshots")
-def add_snapshot(request: Request, photo_id: str, body: NewSnapshot) -> JSONBytes:
-    return JSONBytes(svc(request).catalog.add_snapshot(photo_id, body.name, body.edit))
+def add_snapshot(s: Svc, photo_id: str, name: str = Body(), edit: dict[str, Any] = Body()) -> JSONBytes:
+    return JSONBytes(s.catalog.add_snapshot(photo_id, name, edit))
 
 
 @router.delete("/photos/{photo_id}/snapshots/{snapshot_id}")
-def delete_snapshot(request: Request, photo_id: str, snapshot_id: str) -> dict:
-    svc(request).catalog.delete_snapshot(photo_id, snapshot_id)
+def delete_snapshot(s: Svc, photo_id: str, snapshot_id: str) -> dict:
+    s.catalog.delete_snapshot(photo_id, snapshot_id)
     return {"ok": True}

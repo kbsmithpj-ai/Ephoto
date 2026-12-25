@@ -9,6 +9,7 @@ import mmap
 import os
 import re
 import struct
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from html import unescape
 from typing import Any
@@ -16,12 +17,8 @@ from typing import Any
 import numpy as np
 
 # ------------------------------------------------------------------ TIFF / EXIF
-_SIZES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 13: 4}
-_CODES = {1: "B", 3: "H", 4: "I", 6: "b", 8: "h", 9: "i", 11: "f", 12: "d", 13: "I"}
-
-
-def _rat(n: int, d: int) -> float:
-    return n / d if d else 0.0
+# struct codes of the TIFF value types; rationals are pairs
+TYPES = {1: "B", 2: "B", 3: "H", 4: "I", 5: "II", 6: "b", 7: "B", 8: "h", 9: "i", 10: "ii", 11: "f", 12: "d", 13: "I"}
 
 
 class Tiff:
@@ -36,46 +33,38 @@ class Tiff:
         self.e = "<" if mark == b"II" else ">"
         self.first = struct.unpack_from(self.e + "I", buf, base + 4)[0]
 
-    def ifd(self, off: int, rel: int | None = None, limit: int = 65536) -> tuple[dict[int, Any], int]:
-        """({tag: value}, offset of next IFD). `rel` = base for value offsets (maker notes differ)."""
-        rel = self.base if rel is None else rel
-        out: dict[int, Any] = {}
-        p = rel + off
+    def entries(self, off: int, limit: int = 65536) -> Iterator[tuple[int, int, int, bytes]]:
+        """(tag, type, count, bytes as stored) of each readable entry of the IFD at `off`, leaving out values above `limit` bytes."""
+        p = self.base + off
         if off <= 0 or p + 2 > self.end:
-            return out, 0
+            return
         n = struct.unpack_from(self.e + "H", self.buf, p)[0]
         if n > 1000 or p + 2 + 12 * n > self.end:
-            return out, 0
-        for i in range(n):
-            q = p + 2 + 12 * i
+            return
+        for q in range(p + 2, p + 2 + 12 * n, 12):
             tag, typ, cnt = struct.unpack_from(self.e + "HHI", self.buf, q)
-            sz = _SIZES.get(typ, 0) * cnt
-            if not sz:
-                continue
-            at = q + 8 if sz <= 4 else rel + struct.unpack_from(self.e + "I", self.buf, q + 8)[0]
-            if at + sz > self.end or at < 0:
-                continue
-            if sz > limit:
-                out[tag] = (at, sz)
-                continue
-            out[tag] = self._value(at, typ, cnt)
-        nxt = struct.unpack_from(self.e + "I", self.buf, p + 2 + 12 * n)[0] if p + 6 + 12 * n <= self.end else 0
-        return out, nxt
+            size = struct.calcsize("<" + TYPES.get(typ, "")) * cnt
+            at = q + 8 if size <= 4 else self.base + struct.unpack_from(self.e + "I", self.buf, q + 8)[0]
+            if 0 < size <= limit and at + size <= self.end:
+                yield tag, typ, cnt, bytes(self.buf[at:at + size])
 
-    def _value(self, at: int, typ: int, cnt: int):
+    def ifd(self, off: int, limit: int = 65536) -> dict[int, Any]:
+        """{tag: value}: a text, bytes, a number, or a list when there are several numbers."""
+        return {tag: self._value(typ, cnt, raw) for tag, typ, cnt, raw in self.entries(off, limit)}
+
+    def _value(self, typ: int, cnt: int, raw: bytes):
         if typ == 2:
-            raw = bytes(self.buf[at:at + cnt]).split(b"\0")[0]
+            raw = raw.split(b"\0")[0]
             try:
                 return raw.decode("utf-8").strip()
             except UnicodeDecodeError:
                 return raw.decode("latin-1").strip()
         if typ == 7:
-            return bytes(self.buf[at:at + cnt])
-        if typ in (5, 10):
-            v = struct.unpack_from(f"{self.e}{2 * cnt}{'I' if typ == 5 else 'i'}", self.buf, at)
-            r = [_rat(v[2 * i], v[2 * i + 1]) for i in range(cnt)]
-            return r[0] if cnt == 1 else r
-        v = struct.unpack_from(f"{self.e}{cnt}{_CODES[typ]}", self.buf, at)
+            return raw
+        code = TYPES[typ]
+        v = struct.unpack(f"{self.e}{cnt * len(code)}{code[0]}", raw)
+        if len(code) == 2:
+            v = [n / d if d else 0.0 for n, d in zip(v[::2], v[1::2])]
         return v[0] if cnt == 1 else list(v)
 
 
@@ -85,7 +74,6 @@ class Meta:
     ifd0: dict[int, Any] = field(default_factory=dict)
     exif: dict[int, Any] = field(default_factory=dict)
     gps: dict[int, Any] = field(default_factory=dict)
-    thumb: dict[int, Any] = field(default_factory=dict)
     maker: dict[int, Any] = field(default_factory=dict)      # Fujifilm maker note only
     raf: dict[int, bytes] = field(default_factory=dict)      # RAF directory, raw bytes
     fuji: dict[int, Any] = field(default_factory=dict)       # TIFF directory at the start of the RAF raw data
@@ -103,32 +91,27 @@ class Meta:
 
 def _read_exif(m: Meta, buf, base: int, end: int | None = None) -> None:
     t = Tiff(buf, base, end)
-    m.ifd0, nxt = t.ifd(t.first)
+    m.ifd0 = t.ifd(t.first)
     m.exif_block = (base, t.end - base)
-    if nxt:
-        m.thumb, _ = t.ifd(nxt)
     ptr = m.ifd0.get(0x8769)
     if isinstance(ptr, int):
-        m.exif, _ = t.ifd(ptr, limit=1 << 20)
+        m.exif = t.ifd(ptr, limit=1 << 20)
     ptr = m.ifd0.get(0x8825)
     if isinstance(ptr, int):
-        m.gps, _ = t.ifd(ptr)
-    mk = m.exif.get(0x927C)
-    if isinstance(mk, (bytes, bytearray)) and mk[:8] == b"FUJIFILM":
-        # own little-endian TIFF-like block; offsets count from the start of the note
-        mt = Tiff.__new__(Tiff)
-        mt.buf, mt.base, mt.end, mt.e = mk, 0, len(mk), "<"
-        m.maker, _ = mt.ifd(struct.unpack_from("<I", mk, 8)[0])
-    m.exif.pop(0x927C, None)
+        m.gps = t.ifd(ptr)
+    mk = m.exif.pop(0x927C, None)
+    if isinstance(mk, bytes) and mk[:8] == b"FUJIFILM":
+        # a little-endian TIFF block but for its first 8 bytes; offsets count from the start of the note
+        note = Tiff(b"II*\0" + mk[8:12] + mk[8:])
+        m.maker = note.ifd(note.first)
     x = m.ifd0.get(0x02BC)
-    if isinstance(x, (bytes, bytearray)):
-        m.xmp = bytes(x).decode("utf-8", "ignore")
+    if isinstance(x, bytes):
+        m.xmp = x.decode("utf-8", "ignore")
 
 
 def _walk_jpeg(m: Meta, buf, start: int, end: int) -> None:
     """Find EXIF, XMP and the frame size in a JPEG at buf[start:end]."""
     p = start + 2
-    seen_exif = False
     while p + 4 <= end:
         if buf[p] != 0xFF:
             p += 1
@@ -142,8 +125,7 @@ def _walk_jpeg(m: Meta, buf, start: int, end: int) -> None:
         ln = struct.unpack_from(">H", buf, p + 2)[0]
         d = p + 4
         if mk == 0xE1:
-            if bytes(buf[d:d + 6]) == b"Exif\0\0" and not seen_exif:
-                seen_exif = True
+            if bytes(buf[d:d + 6]) == b"Exif\0\0" and not m.exif_block:
                 try:
                     _read_exif(m, buf, d + 6, min(p + 2 + ln, end))
                 except (ValueError, struct.error):
@@ -175,10 +157,9 @@ def _read_raf(m: Meta, buf) -> None:
     if co and co + 8 <= len(buf):
         try:
             t = Tiff(buf, co)
-            d, _ = t.ifd(t.first)
-            sub = d.get(0xF000)
-            sub = sub[0] if isinstance(sub, (list, tuple)) else sub
-            m.fuji = t.ifd(sub)[0] if isinstance(sub, int) else d
+            d = t.ifd(t.first)
+            sub = _num(d.get(0xF000))
+            m.fuji = d if sub is None else t.ifd(int(sub))
         except (ValueError, struct.error):
             pass
 
@@ -234,10 +215,7 @@ _WB_NAMES = {
 
 
 def film_simulation(m: Meta) -> str | None:
-    sat = m.maker.get(0x1003)
-    if sat in MONO_MODES:
-        return MONO_MODES[sat]
-    return FILM_MODES.get(m.maker.get(0x1401))
+    return MONO_MODES.get(_num(m.maker.get(0x1003))) or FILM_MODES.get(_num(m.maker.get(0x1401)))
 
 
 def dynamic_range(m: Meta) -> int | None:
@@ -251,8 +229,8 @@ def dynamic_range(m: Meta) -> int | None:
 
 def raw_exposure_bias(m: Meta) -> float | None:
     """EV by which the camera under-exposed the raw data relative to its JPEG (negative)."""
-    b = m.raf.get(0x9650)
-    if not b or len(b) < 4:
+    b = m.raf.get(0x9650, b"")
+    if len(b) < 4:
         return None
     n, d = struct.unpack(">hh", b[:4])
     return n / d if d and abs(n / d) < 8 else None
@@ -260,11 +238,10 @@ def raw_exposure_bias(m: Meta) -> float | None:
 
 def raw_crop(m: Meta) -> tuple[int, int, int, int] | None:
     """(top, left, height, width) of the camera JPEG frame in full-sensor raw coordinates."""
-    a, b = m.raf.get(0x0110), m.raf.get(0x0111)
-    if not a or not b or len(a) < 4 or len(b) < 4:
+    b = m.raf.get(0x0110, b"")[:4] + m.raf.get(0x0111, b"")[:4]
+    if len(b) < 8:
         return None
-    top, left = struct.unpack(">HH", a[:4])
-    h, w = struct.unpack(">HH", b[:4])
+    top, left, h, w = struct.unpack(">4H", b)
     return (top, left, h, w) if h and w else None
 
 
@@ -287,14 +264,11 @@ def lens_profile(m: Meta, width: int, height: int, ratio: float = 1.0) -> dict |
             return None
         n = (len(v) - 1) // (cols + 1)
         t = np.array(v[1:1 + n * (cols + 1)], float).reshape(cols + 1, n)
-        if not np.isfinite(t).all() or (np.diff(t[0]) <= 0).any():
-            return None
-        return t
+        return t if np.isfinite(t).all() and (np.diff(t[0]) > 0).all() else None
 
     knots = np.linspace(0.0, 1.0, LENS_KNOTS)
     r = knots * ratio
-    dist = np.ones_like(r)
-    ca_r, ca_b, vig = np.zeros_like(r), np.zeros_like(r), np.ones_like(r)
+    dist = ca_r = ca_b = vig = np.ones_like(r)
     found = False
     t = table(0xF00B, 1)
     if t is not None and np.abs(t[1]).max() < 40:
@@ -306,23 +280,22 @@ def lens_profile(m: Meta, width: int, height: int, ratio: float = 1.0) -> dict |
         edge = min(width, height) / float(np.hypot(width, height))
         s = 1 / f[int(edge * 400):].max()
         dist = (1 + np.interp(r, k, d) / 100) * s
-        found = found or bool(np.abs(d).max() > 1e-6)
+        found = np.abs(d).max() > 1e-6
     t = table(0xF00F, 2)
     if t is not None and np.abs(t[1:]).max() < 0.05:
-        ca_r, ca_b = np.interp(r, t[0], t[1]), np.interp(r, t[0], t[2])
-        found = found or bool(np.abs(t[1:]).max() > 1e-7)
+        ca_r, ca_b = (1 + np.interp(r, t[0], c) for c in t[1:])
+        found |= np.abs(t[1:]).max() > 1e-7
     t = table(0xF010, 1)
     if t is not None and t[1].min() > 5:
         k, v = t
         if k[0] > 0:
             k, v = np.r_[0.0, k], np.r_[100.0, v]
         vig = np.maximum(100.0 / np.interp(r * dist, k, v), 1.0)
-        found = found or bool(vig.max() > 1.0001)
+        found |= vig.max() > 1.0001
     if not found:
         return None
-    rnd = lambda a: [round(float(x), 7) for x in a]
-    return {"name": lens_name(m) or "Lens", "knots": rnd(knots), "distortion": rnd(dist),
-            "caRed": rnd(1 + ca_r), "caBlue": rnd(1 + ca_b), "vignetting": rnd(vig)}
+    curves = {"knots": knots, "distortion": dist, "caRed": ca_r, "caBlue": ca_b, "vignetting": vig}
+    return {"name": lens_name(m) or "Lens", **{k: [round(x, 7) for x in v.tolist()] for k, v in curves.items()}}
 
 
 # ------------------------------------------------------------------ friendly fields
@@ -332,9 +305,13 @@ def _num(v) -> float | None:
     return float(v) if isinstance(v, (int, float)) else None
 
 
+def _text(v) -> str:
+    return v if isinstance(v, str) else ""
+
+
 def lens_name(m: Meta) -> str | None:
-    n = m.exif.get(0xA434)
-    if isinstance(n, str) and n and n != "----":
+    n = _text(m.exif.get(0xA434))
+    if n not in ("", "----"):
         return n
     lo, hi = _num(m.maker.get(0x1404)), _num(m.maker.get(0x1405))
     if lo and hi:
@@ -345,10 +322,9 @@ def lens_name(m: Meta) -> str | None:
 
 
 def camera_name(m: Meta) -> str | None:
-    make, model = (m.ifd0.get(t) for t in (0x010F, 0x0110))
-    if not isinstance(model, str) or not model:
+    make, model = (_text(m.ifd0.get(t)) for t in (0x010F, 0x0110))
+    if not model:
         return None
-    make = make.strip() if isinstance(make, str) else ""
     if make.upper().startswith("FUJI"):
         return "Fujifilm " + model
     first = make.split(" ")[0]
@@ -359,19 +335,14 @@ def shutter_text(t: float | None) -> str | None:
     if not t or t <= 0:
         return None
     if t >= 0.3:
-        return f"{t:.1f}".rstrip("0").rstrip(".")
+        return f"{round(t, 1):g}"
     return f"1/{round(1 / t)}"
 
 
 def taken_at(m: Meta) -> str | None:
     s = m.exif.get(0x9003) or m.exif.get(0x9004) or m.ifd0.get(0x0132)
-    if not isinstance(s, str):
-        return None
-    g = re.match(r"(\d{4})[:\-](\d\d)[:\-](\d\d)[ T](\d\d):(\d\d):(\d\d)", s)
-    if not g:
-        return None
     try:
-        return _dt.datetime(*map(int, g.groups())).isoformat()
+        return _dt.datetime.strptime(str(s)[:19].replace("-", ":").replace("T", " "), "%Y:%m:%d %H:%M:%S").isoformat()
     except ValueError:
         return None
 
@@ -380,16 +351,14 @@ def _dms(v, ref) -> float | None:
     if not isinstance(v, list) or len(v) < 3:
         return None
     d = v[0] + v[1] / 60 + v[2] / 3600
-    if d == 0 or d > 180:
-        return None
-    return -d if ref in ("S", "W") else d
+    if 0 < d <= 180:
+        return -d if ref in ("S", "W") else d
+    return None
 
 
 def _xmp_list(x: str, tag: str) -> list[str]:
     g = re.search(rf"<{tag}\b[^>]*>(.*?)</{tag}>", x, re.S)
-    if not g:
-        return []
-    items = re.findall(r"<rdf:li\b[^>]*>(.*?)</rdf:li>", g.group(1), re.S)
+    items = re.findall(r"<rdf:li\b[^>]*>(.*?)</rdf:li>", g.group(1), re.S) if g else []
     return [unescape(i).strip() for i in items if i.strip()]
 
 
@@ -405,15 +374,13 @@ def photo_fields(m: Meta) -> dict:
     if g:
         rating = int(g.group(1))
     first = lambda t: (_xmp_list(x, t) or [""])[0]
-    text = lambda v: v.strip() if isinstance(v, str) else ""
-    desc = text(m.ifd0.get(0x010E))
     return {
         "takenAt": taken_at(m), "camera": camera_name(m), "lens": lens_name(m),
         "iso": int(iso) if iso else None, "shutter": shutter_text(_num(e.get(0x829A))),
         "aperture": round(ap, 1) if ap else None, "focal": round(fl, 1) if fl else None,
         "filmSimulation": film_simulation(m),
-        "title": first("dc:title"), "caption": first("dc:description") or desc,
-        "copyright": text(m.ifd0.get(0x8298)) or first("dc:rights"),
+        "title": first("dc:title"), "caption": first("dc:description") or _text(m.ifd0.get(0x010E)),
+        "copyright": _text(m.ifd0.get(0x8298)) or first("dc:rights"),
         "keywords": list(dict.fromkeys(_xmp_list(x, "dc:subject"))),
         "rating": int(min(max(rating, 0), 5)),
     }
@@ -426,47 +393,41 @@ _METERING = {1: "Average", 2: "Centre-weighted", 3: "Spot", 4: "Multi-spot", 5: 
 def friendly_exif(m: Meta, width: int, height: int) -> dict:
     """Ordered name -> value table for the info panel. Only entries that exist."""
     p, e, mk = photo_fields(m), m.exif, m.maker
-    out: dict[str, Any] = {}
-
-    def put(k, v):
-        if v not in (None, ""):
-            out[k] = v
-
-    put("Camera", p["camera"])
-    put("Lens", p["lens"])
-    put("Shutter", p["shutter"] and p["shutter"] + " s")
-    put("Aperture", p["aperture"] and f"f/{p['aperture']:g}")
-    put("ISO", p["iso"])
-    put("Focal length", p["focal"] and f"{p['focal']:g} mm")
-    eq = _num(e.get(0xA405))
-    put("35 mm equivalent", eq and f"{eq:g} mm")
-    ev = _num(e.get(0x9204))
-    put("Exposure compensation", None if ev is None else (f"{ev:+.1f} EV" if round(ev, 1) else "0 EV"))
-    put("Exposure mode", _PROGRAM.get(e.get(0x8822)))
-    put("Metering", _METERING.get(e.get(0x9207)))
-    fl = e.get(0x9209)
-    put("Flash", ("Fired" if fl & 1 else "Off") if isinstance(fl, int) else None)
-    put("Film simulation", FILM_NAMES.get(p["filmSimulation"] or ""))
-    dr = dynamic_range(m)
-    put("Dynamic range", dr and f"DR{dr}")
-    wb = mk.get(0x1002)
-    name = _WB_NAMES.get(wb) if isinstance(wb, int) else {0: "Auto", 1: "Manual"}.get(e.get(0xA403))
-    k = mk.get(0x1005)
-    if wb == 0xFF0 and isinstance(k, int) and k:
-        name = f"{k} K"
-    put("White balance", name)
+    eq, ev, flash, dr = _num(e.get(0xA405)), _num(e.get(0x9204)), e.get(0x9209), dynamic_range(m)
+    wb, kelvin = _num(mk.get(0x1002)), mk.get(0x1005)
+    if wb == 0xFF0 and isinstance(kelvin, int) and kelvin:
+        balance = f"{kelvin} K"
+    else:
+        balance = {0: "Auto", 1: "Manual"}.get(_num(e.get(0xA403))) if wb is None else _WB_NAMES.get(wb)
     ft = mk.get(0x100A)
+    shift = None
     if isinstance(ft, list) and len(ft) == 2 and any(ft):
         r, b = (v / 20 if abs(v) >= 20 else v for v in ft)
-        put("White balance shift", f"R{r:+g} B{b:+g}")
-    put("Date", p["takenAt"] and p["takenAt"].replace("T", " "))
-    lat, lon = _dms(m.gps.get(2), m.gps.get(1)), _dms(m.gps.get(4), m.gps.get(3))
-    if lat is not None and lon is not None:
-        put("GPS", f"{lat:.6f}, {lon:.6f}")
-        alt = _num(m.gps.get(6))
-        put("Altitude", alt and f"{alt:.0f} m")
-    put("Artist", m.ifd0.get(0x013B) if isinstance(m.ifd0.get(0x013B), str) else None)
-    put("Copyright", p["copyright"])
-    put("Software", m.ifd0.get(0x0131) if isinstance(m.ifd0.get(0x0131), str) else None)
-    put("Dimensions", f"{width} x {height}")
-    return out
+        shift = f"R{r:+g} B{b:+g}"
+    lat, lon, alt = _dms(m.gps.get(2), m.gps.get(1)), _dms(m.gps.get(4), m.gps.get(3)), _num(m.gps.get(6))
+    placed = lat is not None and lon is not None
+    rows = {
+        "Camera": p["camera"],
+        "Lens": p["lens"],
+        "Shutter": p["shutter"] and p["shutter"] + " s",
+        "Aperture": p["aperture"] and f"f/{p['aperture']:g}",
+        "ISO": p["iso"],
+        "Focal length": p["focal"] and f"{p['focal']:g} mm",
+        "35 mm equivalent": eq and f"{eq:g} mm",
+        "Exposure compensation": None if ev is None else (f"{ev:+.1f} EV" if round(ev, 1) else "0 EV"),
+        "Exposure mode": _PROGRAM.get(_num(e.get(0x8822))),
+        "Metering": _METERING.get(_num(e.get(0x9207))),
+        "Flash": ("Fired" if flash & 1 else "Off") if isinstance(flash, int) else None,
+        "Film simulation": FILM_NAMES.get(p["filmSimulation"]),
+        "Dynamic range": dr and f"DR{dr}",
+        "White balance": balance,
+        "White balance shift": shift,
+        "Date": p["takenAt"] and p["takenAt"].replace("T", " "),
+        "GPS": f"{lat:.6f}, {lon:.6f}" if placed else None,
+        "Altitude": alt and f"{alt:.0f} m" if placed else None,
+        "Artist": _text(m.ifd0.get(0x013B)),
+        "Copyright": p["copyright"],
+        "Software": _text(m.ifd0.get(0x0131)),
+        "Dimensions": f"{width} x {height}",
+    }
+    return {k: v for k, v in rows.items() if v}

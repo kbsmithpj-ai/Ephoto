@@ -1,9 +1,9 @@
-import { lazy, Suspense, useEffect, useRef } from 'react'
+import { lazy, Suspense, useEffect, useRef, type ComponentType } from 'react'
 import { BatchDialog } from './batch/BatchDialog'
 import { SyncDialog } from './batch/SyncDialog'
 import { loadStyles } from './batch/run'
 import LibraryView from './library/LibraryView'
-import { closeDialog, useDialogs } from './shell/dialogs'
+import { closeDialog, useDialogs, type DialogState } from './shell/dialogs'
 import { DropToImport } from './shell/DropToImport'
 import { ExportDialog } from './shell/ExportDialog'
 import { ImportDialog } from './shell/ImportDialog'
@@ -23,6 +23,9 @@ import './shell/shell.css'
 const loadDevelop = () => import('./develop/DevelopView')
 const DevelopView = lazy(loadDevelop)
 
+const DIALOGS: { [K in DialogState['kind']]: ComponentType<Omit<Extract<DialogState, { kind: K }>, 'kind'> & { onClose(): void }> } = {
+  batch: BatchDialog, sync: SyncDialog, export: ExportDialog, import: ImportDialog, remove: RemoveDialog, locate: LocateDialog, settings: SettingsDialog, shortcuts: ShortcutsDialog,
+}
 function Dialogs() {
   const d = useDialogs((s) => s.open)
   // showModal() lands on the close button; the main action (or the marked field) is what Enter should mean
@@ -38,17 +41,9 @@ function Dialogs() {
     }
     go(); return () => cancelAnimationFrame(raf)
   }, [d])
-  switch (d?.kind) {
-    case 'batch': return <BatchDialog ids={d.ids} start={d.edit} onClose={closeDialog} />
-    case 'sync': return <SyncDialog ids={d.ids} mode={d.mode} onClose={closeDialog} />
-    case 'export': return <ExportDialog ids={d.ids} onClose={closeDialog} />
-    case 'import': return <ImportDialog onClose={closeDialog} />
-    case 'remove': return <RemoveDialog ids={d.ids} onClose={closeDialog} />
-    case 'locate': { const p = useLibrary.getState().photos.get(d.id); return p ? <LocateDialog photo={p} onClose={closeDialog} /> : null }
-    case 'settings': return <SettingsDialog onClose={closeDialog} />
-    case 'shortcuts': return <ShortcutsDialog onClose={closeDialog} />
-    default: return null
-  }
+  if (!d) return null
+  const Open = DIALOGS[d.kind] as ComponentType<any>
+  return <Open {...d} onClose={closeDialog} />
 }
 
 /** toasts live in the top layer, re-raised on each change, so an open dialog never hides them */

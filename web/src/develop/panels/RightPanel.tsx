@@ -19,8 +19,8 @@ const TOOLS: { t: Tool; label: string; keys: string; icon: ReactNode }[] = [
 ]
 export function RightPanel() {
   const tool = useDevelop((s) => s.tool), ready = useDevelop((s) => !!s.info)
-  const heals = useDevelop((s) => s.edit.heals.length), masks = useDevelop((s) => s.edit.masks.length), crop = useDevelop((s) => !!s.edit.crop)
-  const cur = tool === 'wbPicker' ? 'none' : tool, used: Partial<Record<Tool, boolean>> = { crop, heal: heals > 0, mask: masks > 0 }
+  const heal = useDevelop((s) => s.edit.heals.length > 0), mask = useDevelop((s) => s.edit.masks.length > 0), crop = useDevelop((s) => !!s.edit.crop)
+  const cur = tool === 'wbPicker' ? 'none' : tool, used: Partial<Record<Tool, boolean>> = { crop, heal, mask }
   return (
     <aside className="dv-right" aria-label="Adjustments">
       <Histogram />

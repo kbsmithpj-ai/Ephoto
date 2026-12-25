@@ -2,25 +2,24 @@
 import { useEffect, useRef, useState } from 'react'
 import { bandsOf, wbFromPixel } from '../../engine'
 import { useDevelop } from '../../state/develop'
-import type { EditParams, HslChannel } from '../../types/edits'
-import { HSL_CHANNELS } from '../../types/edits'
+import { HSL_CHANNELS, type EditParams, type HslChannel } from '../../types/edits'
 import { toast } from '../../ui/toast'
 import { dev, patch, setTool, ui } from '../actions'
-import { PARAM_REGIONS } from '../curveMath'
-import { clamp } from '../geometry'
+import { luma, regionAt } from '../curveMath'
+import { clamp, localPt } from '../geometry'
 import { signed, useDrag } from '../params'
-import { currentView, onReadout, outSize, readAt, session, shown, type Readout } from '../view'
+import { currentView, onReadout, outSize, pickAt, readAt, shown, type Readout } from '../view'
 import { useUi } from '../ui'
-import { localPt } from './HealOverlay'
+import { PROP } from '../panels/Mixer'
 
 export function WbOverlay() {
   const ref = useRef<HTMLDivElement>(null), [r, setR] = useState<Readout | null>(null)
   useEffect(() => onReadout(setR), [])
   const click = (e: React.PointerEvent) => {
     if (e.button) return
-    const p = localPt(ref.current!, e), k = ui().stage.dpr, info = dev().info
+    const p = localPt(ref.current!, e), info = dev().info
     // average a small patch so one noisy pixel can't decide
-    const px = [[0, 0], [2, 0], [-2, 0], [0, 2], [0, -2]].map(([dx, dy]) => session?.pick(p[0] * k + dx, p[1] * k + dy)?.linear).filter(Boolean) as number[][]
+    const px = [[0, 0], [2, 0], [-2, 0], [0, 2], [0, -2]].map(([dx, dy]) => pickAt(p, dx, dy)?.linear).filter(Boolean) as number[][]
     if (!info || !px.length) return
     const wb = wbFromPixel(info, [0, 1, 2].map((c) => px.reduce((s, q) => s + q[c], 0) / px.length))
     if (!wb) return void toast.show('That spot is too dark to read', 'Pick something gray or white that isn’t blown out.')
@@ -41,11 +40,10 @@ export function TargetedOverlay() {
   const [tip, setTip] = useState<{ x: number; y: number; t: string } | null>(null)
   useEffect(() => { const off = onReadout((r) => { if (kind !== 'curve') ui().set({ hoverChannel: r ? top(bandsOf(r.linear)) : null }) }); return () => { off(); ui().set({ hoverChannel: null }) } }, [kind])
   const down = useDrag((e) => {
-    const p = localPt(ref.current!, e), k = ui().stage.dpr, s = session?.pick(p[0] * k, p[1] * k)
+    const p = localPt(ref.current!, e), s = pickAt(p)
     if (!s || !kind) return
     if (kind === 'curve') {
-      const l = (0.2126 * s.rgb[0] + 0.7152 * s.rgb[1] + 0.0722 * s.rgb[2]) / 255, regions = Object.keys(PARAM_REGIONS) as (keyof typeof PARAM_REGIONS)[]
-      const reg = regions.find((r) => l <= PARAM_REGIONS[r][1]) ?? 'highlights', v0 = dev().edit.curve.parametric[reg]
+      const reg = regionAt(luma(s.rgb)), v0 = dev().edit.curve.parametric[reg]
       return { move: (ev, _dx, dy) => { const v = Math.round(clamp(v0 - dy * 0.5 * (ev.shiftKey ? 0.25 : 1), -100, 100)); patch(`curve.parametric.${reg}`, v, reg, false); setTip({ x: p[0], y: p[1], t: `${reg} ${signed(v)}` }) }, up: () => { setTip(null); dev().commit(`Curve ${reg}`) } }
     }
     const w = bandsOf(s.linear), start = dev().edit, table = (d: EditParams) => (kind === 'bw' ? d.bw.mix : d.hsl[kind])
@@ -57,10 +55,10 @@ export function TargetedOverlay() {
         patch(kind === 'bw' ? 'bw.mix' : `hsl.${kind}`, next, 'Color mixer', false)
         setTip({ x: p[0], y: p[1], t: on.map((c) => `${c} ${signed(next[c])}`).join('   ') })
       },
-      up() { setTip(null); dev().commit(kind === 'bw' ? 'Black & white mix' : `${{ hue: 'Hue', sat: 'Saturation', lum: 'Luminance' }[kind]} of ${on.join(' and ')}`) },
+      up() { setTip(null); dev().commit(kind === 'bw' ? 'Black & white mix' : `${PROP[kind]} of ${on.join(' and ')}`) },
     }
   })
-  return <div ref={ref} className="dv-ov target" onPointerDown={down} onPointerMove={(e) => { const p = localPt(ref.current!, e); if (!e.buttons) readAt(p[0], p[1]) }}>{tip && <div className="dv-loupe" style={{ left: tip.x + 16, top: tip.y - 14 }}><span className="num">{tip.t}</span></div>}</div>
+  return <div ref={ref} className="dv-ov target" onPointerDown={down} onPointerMove={(e) => { if (!e.buttons) readAt(localPt(ref.current!, e)) }}>{tip && <div className="dv-loupe" style={{ left: tip.x + 16, top: tip.y - 14 }}><span className="num">{tip.t}</span></div>}</div>
 }
 
 /** Draggable divider for the before | after view. */

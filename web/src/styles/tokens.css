@@ -13,8 +13,8 @@
   --danger: #ef6a5b; --ok: #7fc28a;
   --label-red: #d9534a; --label-yellow: #dcb93c; --label-green: #5fae62; --label-blue: #4f8fd6; --label-purple: #9a6fd0;
   --font: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --t-xs: 11px; --t-sm: 12px; --t-md: 13px; --t-lg: 15px; --t-xl: 20px;
-  --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 24px; --s-6: 32px;
+  --t-xs: 11px; --t-sm: 12px; --t-md: 13px; --t-lg: 15px;
+  --s-5: 24px;
   --r-1: 4px; --r-2: 6px; --r-3: 10px;
   --shadow: 0 10px 34px rgb(0 0 0 / .55), 0 0 0 1px rgb(255 255 255 / .06);
   --ease: cubic-bezier(.2, .8, .2, 1);
@@ -24,6 +24,8 @@
 html, body, #root { height: 100%; margin: 0; }
 body { background: var(--bg-0); color: var(--fg-1); font: 400 var(--t-md)/1.4 var(--font); font-feature-settings: 'cv11', 'ss03'; overflow: hidden; user-select: none; -webkit-font-smoothing: antialiased; }
 button, input, select, textarea { font: inherit; color: inherit; }
+button { border: 0; padding: 0; background: none; }
+em, i { font-style: normal; }
 input, textarea { user-select: text; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .num { font-variant-numeric: tabular-nums; }

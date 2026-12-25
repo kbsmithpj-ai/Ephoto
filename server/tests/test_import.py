@@ -9,7 +9,7 @@ import pytest
 from _server_fakes import fakes, make_photo
 
 from ephoto.importer import dated_folder, scan, verified_copy
-from ephoto.jobs import UserError
+from ephoto.jobs import Job, UserError
 from ephoto.services import Services
 
 
@@ -20,6 +20,10 @@ def s(tmp_path):
     s.importer.publish = s.events.append
     yield s
     s.stop()
+
+
+def idle_job():
+    return Job(lambda event: None, "import", "t", 0)
 
 
 def run(s, *paths, mode="add", dest=None, recursive=True, **kw):
@@ -154,7 +158,7 @@ def test_bad_copy_is_caught(tmp_path, monkeypatch):
     src = make_photo(tmp_path / "a.RAF", 1)
     monkeypatch.setattr("ephoto.importer._digest", lambda p: "different")
     with pytest.raises(UserError, match="didn’t copy correctly"):
-        verified_copy(src, tmp_path / "out", "a.RAF")
+        verified_copy(src, tmp_path / "out", "a.RAF", idle_job())
     assert list((tmp_path / "out").iterdir()) == []
 
 
@@ -164,10 +168,21 @@ def test_copy_without_hard_links(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "link", no_link)
     a, b = make_photo(tmp_path / "1/a.RAF", 1), make_photo(tmp_path / "2/a.RAF", 2)
     out = tmp_path / "out"
-    assert verified_copy(a, out, "a.RAF") == (str(out / "a.RAF"), True)
-    assert verified_copy(b, out, "a.RAF") == (str(out / "a-1.RAF"), True)
-    assert verified_copy(a, out, "a.RAF") == (str(out / "a.RAF"), False)
-    assert len(list(out.iterdir())) == 2
+    assert verified_copy(a, out, "a.RAF", idle_job()) == str(out / "a.RAF") and len(list(out.iterdir())) == 1
+    assert verified_copy(b, out, "a.RAF", idle_job()) == str(out / "a-1.RAF") and len(list(out.iterdir())) == 2
+    assert verified_copy(a, out, "a.RAF", idle_job()) == str(out / "a.RAF") and len(list(out.iterdir())) == 2
+
+
+@pytest.mark.skipif(not hasattr(os, "chflags"), reason="macOS only")
+def test_copy_of_a_photo_protected_in_the_camera(tmp_path):
+    src = make_photo(tmp_path / "card/a.RAF", 1)
+    os.utime(src, (1.7e9, 1.7e9))
+    os.chflags(src, stat.UF_IMMUTABLE)  # how macOS shows the card's read-only mark
+    try:
+        out = Path(verified_copy(src, tmp_path / "out", "a.RAF", idle_job()))
+    finally:
+        os.chflags(src, 0)
+    assert os.listdir(tmp_path / "out") == ["a.RAF"] and out.stat().st_mtime == 1.7e9 and not out.stat().st_flags & stat.UF_IMMUTABLE
 
 
 def test_no_room_copies_nothing(s, tmp_path, monkeypatch):
@@ -175,6 +190,16 @@ def test_no_room_copies_nothing(s, tmp_path, monkeypatch):
     monkeypatch.setattr("ephoto.importer.shutil.disk_usage", lambda p: shutil._ntuple_diskusage(10, 9, 1))
     job = run(s, tmp_path / "card", mode="copy", dest=tmp_path / "dest")
     assert job.state == "error" and "Not enough room" in job.message and not s.catalog.photos()
+
+
+def test_room_is_only_needed_for_what_is_new(s, tmp_path, monkeypatch):
+    """A card that was never emptied: last week's photos are on it too."""
+    make_photo(tmp_path / "card/1.RAF", 1)
+    run(s, tmp_path / "card", mode="copy", dest=tmp_path / "dest")
+    size = os.path.getsize(make_photo(tmp_path / "card/2.RAF", 2))
+    monkeypatch.setattr("ephoto.importer.shutil.disk_usage", lambda p: shutil._ntuple_diskusage(10 ** 9, 0, size + 10))
+    job = run(s, tmp_path / "card", mode="copy", dest=tmp_path / "dest")
+    assert job.message == "Added 1 photo. 1 was already in the library." and len(tree(tmp_path / "dest")) == 2
 
 
 def test_missing_files_are_noticed_and_come_back(s, tmp_path):
@@ -196,7 +221,7 @@ def test_dated_folder(tmp_path):
 def test_scan_survives_link_loops(s, tmp_path):
     make_photo(tmp_path / "a/1.RAF", 1)
     os.symlink(tmp_path / "a", tmp_path / "a/loop")
-    assert len(scan([str(tmp_path / "a"), str(tmp_path / "a/1.RAF")], True, s.backends).files) == 1
+    assert len(scan([str(tmp_path / "a"), str(tmp_path / "a/1.RAF")], True, s.backends, idle_job()).files) == 1
 
 
 def _reused_card(s, tmp_path):
@@ -239,7 +264,10 @@ def test_the_same_photo_saved_again_keeps_its_record(s, tmp_path):
     make_photo(f, 5)  # retouched elsewhere: new pixels, same date and camera
     os.utime(f, (2e9, 2e9))
     assert "1 was already" in run(s, tmp_path / "a").message and len(s.catalog.photos()) == 1
-    s.source(s.catalog.photos()[0]["id"])
+    p = s.catalog.photos()[0]
+    make_photo(f, 6)
+    os.utime(f, (2.1e9, 2.1e9))
+    assert s.source(p["id"])["thumbRev"] == p["thumbRev"] + 1  # opened after another change: the grid gets its new picture too
 
 
 def test_upload_under_the_name_of_a_deleted_one(s, tmp_path):

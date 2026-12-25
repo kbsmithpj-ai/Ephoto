@@ -14,8 +14,8 @@
  */
 export const EDIT_VERSION = 1 as const
 
-export type HslChannel = 'red' | 'orange' | 'yellow' | 'green' | 'aqua' | 'blue' | 'purple' | 'magenta'
-export const HSL_CHANNELS: HslChannel[] = ['red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta']
+export const HSL_CHANNELS = ['red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta'] as const
+export type HslChannel = (typeof HSL_CHANNELS)[number]
 
 /** [x,y] control points, 0..1, sorted by x, at least 2 points */
 export type CurvePoints = [number, number][]
@@ -32,20 +32,14 @@ export interface CropRect {
 }
 
 /** Adjustments available inside a mask. ADDED to the global value at mask weight. */
-export interface LocalAdjust {
-  exposure: number /* EV -4..4 */
-  contrast: number; highlights: number; shadows: number; whites: number; blacks: number
-  temp: number /* -100..100 relative */; tint: number
-  texture: number; clarity: number; dehaze: number
-  saturation: number; hue: number /* -180..180 deg */
-  sharpness: number; noise: number
+export const LOCAL_ZERO = {
+  exposure: 0 /* EV -4..4 */, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0,
+  temp: 0 /* -100..100 relative */, tint: 0, texture: 0, clarity: 0, dehaze: 0,
+  saturation: 0, hue: 0 /* -180..180 deg */, sharpness: 0, noise: 0,
   /** colour overlay tint */
-  colorHue: number /*0..360*/; colorSat: number /*0..100*/
+  colorHue: 0 /* 0..360 */, colorSat: 0 /* 0..100 */,
 }
-export const LOCAL_ZERO: LocalAdjust = {
-  exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0, temp: 0, tint: 0,
-  texture: 0, clarity: 0, dehaze: 0, saturation: 0, hue: 0, sharpness: 0, noise: 0, colorHue: 0, colorSat: 0,
-}
+export type LocalAdjust = typeof LOCAL_ZERO
 
 export interface BrushStroke {
   /** flat [x0,y0,p0, x1,y1,p1, ...] source space + pressure 0..1 */
@@ -81,106 +75,75 @@ export interface Mask {
   adjust: LocalAdjust
 }
 
+export type HealSource = { dx: number; dy: number } | null
 export interface HealOp {
   id: string
   /** heal = texture from source, tone blended to surroundings. clone = straight copy. fill = content-aware (no source) */
   mode: 'heal' | 'clone' | 'fill'
   shape: { type: 'spot'; x: number; y: number; r: number } | { type: 'stroke'; pts: [number, number][]; r: number }
   /** offset from target to source in source space; null = let server choose (server returns it, client stores it) */
-  source: { dx: number; dy: number } | null
+  source: HealSource
   feather: number; opacity: number // 0..1
   seed: number // bump to re-roll an automatic choice
   origin: 'manual' | 'auto'
   enabled: boolean
 }
 
-export interface EditParams {
-  v: typeof EDIT_VERSION
-  /** base rendering look. id 'auto' = use the film simulation recorded in the RAF */
-  look: { id: string; amount: number /*0..200, 100 = as designed*/ }
-  wb: { mode: 'asShot' | 'auto' | 'custom'; temp: number /*K 2000..50000*/; tint: number /*-150..150*/ }
-  basic: {
-    exposure: number /*EV -5..5*/; contrast: number; highlights: number; shadows: number; whites: number; blacks: number
-    texture: number; clarity: number; dehaze: number; vibrance: number; saturation: number
-  }
-  curve: {
-    /** parametric region sliders -100..100 */
-    parametric: { shadows: number; darks: number; lights: number; highlights: number }
-    rgb: CurvePoints; r: CurvePoints; g: CurvePoints; b: CurvePoints
-  }
-  hsl: { hue: Record<HslChannel, number>; sat: Record<HslChannel, number>; lum: Record<HslChannel, number> }
-  /** treatment 'bw' converts through the mixer weights (-100..100 per channel) */
-  bw: { enabled: boolean; mix: Record<HslChannel, number> }
-  grade: { shadows: GradeWheel; midtones: GradeWheel; highlights: GradeWheel; global: GradeWheel; blending: number /*0..100*/; balance: number }
-  detail: {
-    sharpen: { amount: number /*0..150*/; radius: number /*0.5..3 full-res px*/; detail: number; masking: number }
-    noise: { luminance: number; lumDetail: number; color: number; colorDetail: number }
-  }
-  lens: { profile: boolean /* Fuji embedded corrections */; distortion: number /*0..200 % of profile*/; vignetting: number /*0..200*/; ca: boolean
-    defringe: number /*0..100*/; manualDistortion: number /*-100..100*/; manualVignette: number /*-100..100*/ }
-  transform: { vertical: number; horizontal: number; rotate: number /*deg -10..10*/; aspect: number; scale: number /*50..150, 100=neutral*/; offsetX: number; offsetY: number }
-  orient: { turns: 0 | 1 | 2 | 3 /* clockwise quarter turns */; flipH: boolean; flipV: boolean }
-  crop: CropRect | null
-  effects: {
-    vignette: { amount: number; midpoint: number /*0..100, 50*/; roundness: number; feather: number /*0..100, 50*/; highlights: number }
-    grain: { amount: number /*0..100*/; size: number /*0..100, 25*/; roughness: number /*0..100, 50*/ }
-    /** halation / bloom glow around highlights, 0..100 */
-    halation: number; bloom: number
-    /** lifted blacks, 0..100 */
-    fade: number
-  }
-  calibration: { shadowTint: number; redHue: number; redSat: number; greenHue: number; greenSat: number; blueHue: number; blueSat: number }
-  heals: HealOp[]
-  masks: Mask[]
-}
-
-const chan = (): Record<HslChannel, number> => ({ red: 0, orange: 0, yellow: 0, green: 0, aqua: 0, blue: 0, purple: 0, magenta: 0 })
+const chan = () => Object.fromEntries(HSL_CHANNELS.map((c) => [c, 0])) as Record<HslChannel, number>
 const wheel = (): GradeWheel => ({ hue: 0, sat: 0, lum: 0 })
 export const linearCurve = (): CurvePoints => [[0, 0], [1, 1]]
 
-/** Neutral edit. Returns a fresh object every call. */
-export function defaultEdit(): EditParams {
+/** Neutral edit, and the shape of every edit. Returns a fresh object every call. */
+export function defaultEdit() {
   return {
     v: EDIT_VERSION,
-    look: { id: 'auto', amount: 100 },
-    wb: { mode: 'asShot', temp: 5500, tint: 0 },
-    basic: { exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0, texture: 0, clarity: 0, dehaze: 0, vibrance: 0, saturation: 0 },
+    /** base rendering look. id 'auto' = use the film simulation recorded in the RAF */
+    look: { id: 'auto', amount: 100 /*0..200, 100 = as designed*/ },
+    wb: { mode: 'asShot' as 'asShot' | 'auto' | 'custom', temp: 5500 /*K 2000..50000*/, tint: 0 /*-150..150*/ },
+    basic: { exposure: 0 /*EV -5..5*/, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0, texture: 0, clarity: 0, dehaze: 0, vibrance: 0, saturation: 0 },
+    /** parametric: region sliders -100..100 */
     curve: { parametric: { shadows: 0, darks: 0, lights: 0, highlights: 0 }, rgb: linearCurve(), r: linearCurve(), g: linearCurve(), b: linearCurve() },
     hsl: { hue: chan(), sat: chan(), lum: chan() },
+    /** treatment 'bw' converts through the mixer weights (-100..100 per channel) */
     bw: { enabled: false, mix: chan() },
-    grade: { shadows: wheel(), midtones: wheel(), highlights: wheel(), global: wheel(), blending: 50, balance: 0 },
-    detail: { sharpen: { amount: 40, radius: 1, detail: 25, masking: 0 }, noise: { luminance: 0, lumDetail: 50, color: 25, colorDetail: 50 } },
-    lens: { profile: true, distortion: 100, vignetting: 100, ca: true, defringe: 0, manualDistortion: 0, manualVignette: 0 },
-    transform: { vertical: 0, horizontal: 0, rotate: 0, aspect: 0, scale: 100, offsetX: 0, offsetY: 0 },
-    orient: { turns: 0, flipH: false, flipV: false },
-    crop: null,
-    effects: { vignette: { amount: 0, midpoint: 50, roundness: 0, feather: 50, highlights: 0 }, grain: { amount: 0, size: 25, roughness: 50 }, halation: 0, bloom: 0, fade: 0 },
+    grade: { shadows: wheel(), midtones: wheel(), highlights: wheel(), global: wheel(), blending: 50 /*0..100*/, balance: 0 },
+    detail: {
+      sharpen: { amount: 40 /*0..150*/, radius: 1 /*0.5..3 full-res px*/, detail: 25, masking: 0 },
+      noise: { luminance: 0, lumDetail: 50, color: 25, colorDetail: 50 },
+    },
+    lens: {
+      profile: true /* Fuji embedded corrections */, distortion: 100 /*0..200 % of profile*/, vignetting: 100 /*0..200*/, ca: true,
+      defringe: 0 /*0..100*/, manualDistortion: 0 /*-100..100*/, manualVignette: 0 /*-100..100*/,
+    },
+    transform: { vertical: 0, horizontal: 0, rotate: 0 /*deg -10..10*/, aspect: 0, scale: 100 /*50..150, 100=neutral*/, offsetX: 0, offsetY: 0 },
+    orient: { turns: 0 as 0 | 1 | 2 | 3 /* clockwise quarter turns */, flipH: false, flipV: false },
+    crop: null as CropRect | null,
+    effects: {
+      vignette: { amount: 0, midpoint: 50 /*0..100*/, roundness: 0, feather: 50 /*0..100*/, highlights: 0 },
+      grain: { amount: 0 /*0..100*/, size: 25 /*0..100*/, roughness: 50 /*0..100*/ },
+      /** halation / bloom glow around highlights, 0..100 */
+      halation: 0, bloom: 0,
+      /** lifted blacks, 0..100 */
+      fade: 0,
+    },
     calibration: { shadowTint: 0, redHue: 0, redSat: 0, greenHue: 0, greenSat: 0, blueHue: 0, blueSat: 0 },
-    heals: [],
-    masks: [],
+    heals: [] as HealOp[],
+    masks: [] as Mask[],
   }
 }
+export type EditParams = ReturnType<typeof defaultEdit>
 
 /** Sections that can be copied / synced / stored in presets independently. */
 export type SectionKey = Exclude<keyof EditParams, 'v'>
-export const SECTIONS: { key: SectionKey; label: string; /** copied by default */ on: boolean }[] = [
-  { key: 'look', label: 'Film look', on: true },
-  { key: 'wb', label: 'White balance', on: true },
-  { key: 'basic', label: 'Light & presence', on: true },
-  { key: 'curve', label: 'Tone curve', on: true },
-  { key: 'hsl', label: 'Color mixer', on: true },
-  { key: 'bw', label: 'Black & white', on: true },
-  { key: 'grade', label: 'Color grading', on: true },
-  { key: 'detail', label: 'Sharpening & noise', on: true },
-  { key: 'lens', label: 'Lens corrections', on: true },
-  { key: 'effects', label: 'Effects', on: true },
-  { key: 'calibration', label: 'Calibration', on: true },
-  { key: 'transform', label: 'Transform', on: false },
-  { key: 'orient', label: 'Rotation & flips', on: false },
-  { key: 'crop', label: 'Crop', on: false },
-  { key: 'heals', label: 'Healing', on: false },
-  { key: 'masks', label: 'Masks', on: false },
-]
+const LABELS: Record<SectionKey, string> = {
+  look: 'Film look', wb: 'White balance', basic: 'Light & presence', curve: 'Tone curve', hsl: 'Color mixer', bw: 'Black & white', grade: 'Color grading',
+  detail: 'Sharpening & noise', lens: 'Lens corrections', effects: 'Effects', calibration: 'Calibration',
+  transform: 'Transform', orient: 'Rotation & flips', crop: 'Crop', heals: 'Healing', masks: 'Masks',
+}
+/** these belong to one photo */
+const OWN: SectionKey[] = ['transform', 'orient', 'crop', 'heals', 'masks']
+/** on: copied by default */
+export const SECTIONS = (Object.keys(LABELS) as SectionKey[]).map((key) => ({ key, label: LABELS[key], on: !OWN.includes(key) }))
 
 export type DeepPartial<T> = T extends (infer _U)[] ? T : T extends object ? { [K in keyof T]?: DeepPartial<T[K]> } : T
 
@@ -205,3 +168,5 @@ export function copySections(dst: EditParams, src: EditParams, keys: SectionKey[
 }
 
 export const uid = (): string => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4)
+/** compared by content */
+export const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b)

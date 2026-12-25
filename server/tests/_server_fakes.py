@@ -26,14 +26,14 @@ def make_photo(path, seed=0, taken="2024-05-06T07:08:09", **kw) -> str:
 
 
 class FakeRaw(types.SimpleNamespace):
-    RAW_EXTS = {".raf"}
-    IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".tif"}
+    RAW_EXTS = {"raf"}
+    IMAGE_EXTS = {"jpg", "jpeg", "png", "tif"}
 
     def __init__(self):
         super().__init__(prefetched=[], cleared=0, decodes=0, delay=0.0)
 
     def is_supported(self, path):
-        return os.path.splitext(path)[1].lower() in self.RAW_EXTS | self.IMAGE_EXTS
+        return os.path.splitext(path)[1].lower().lstrip(".") in self.RAW_EXTS | self.IMAGE_EXTS
 
     def read_meta(self, path):
         with open(path, "rb") as f:
@@ -61,6 +61,12 @@ class FakeRaw(types.SimpleNamespace):
         a = np.asarray(Image.open(path).convert("RGB"), np.float32) / 255
         return a.astype(np.float16)
 
+    def ready(self, path, level):
+        return True
+
+    def set_limits(self, memory_bytes=None, disk_bytes=None):
+        self.limits = memory_bytes, disk_bytes
+
     def prefetch(self, paths):
         self.prefetched += paths
 
@@ -74,6 +80,9 @@ class FakeRaw(types.SimpleNamespace):
 class FakeRetouch(types.SimpleNamespace):
     def capabilities(self):
         return {"subject": True, "face": False, "inpaint": False}
+
+    def clear(self):
+        pass
 
     def heal(self, key, get_linear, ops, level):
         a = get_linear(level)

@@ -1,6 +1,6 @@
 # Colour maths
 
-Reference implementation: `server/ephoto/color.py`. The engine must implement the same formulas with the same constants.
+Reference implementation: `server/ephoto/color.py` (temperature to multipliers, which only the engine needs at run time: `server/tests/_imaging.py`). The engine must implement the same formulas with the same constants.
 All matrices are row-major and act on column vectors. All values are linear unless stated.
 
 ## Spaces

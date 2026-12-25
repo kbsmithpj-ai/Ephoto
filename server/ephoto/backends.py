@@ -4,38 +4,25 @@ They pull in LibRaw, OpenCV and ONNX, so the window can open before they are loa
 """
 from __future__ import annotations
 
-import importlib
-from types import ModuleType
+from functools import cached_property
 from typing import Any
 
 
 class Backends:
     def __init__(self, **override: Any):
-        self._mods: dict[str, Any] = dict(override)
-        self._exts: tuple[frozenset[str], frozenset[str]] | None = None
+        vars(self).update(override)
 
-    def _get(self, name: str) -> ModuleType | Any:
-        if name not in self._mods:
-            self._mods[name] = importlib.import_module(f".{name}", __package__)
-        return self._mods[name]
-
-    @property
+    @cached_property
     def raw(self) -> Any:
-        return self._get("raw")
+        from . import raw
+        return raw
 
-    @property
+    @cached_property
     def encode(self) -> Any:
-        return self._get("encode")
+        from . import encode
+        return encode
 
-    @property
+    @cached_property
     def retouch(self) -> Any:
-        return self._get("retouch")
-
-    def exts(self) -> tuple[frozenset[str], frozenset[str]]:
-        """(raw, other images): lower-case extensions without the dot."""
-        if self._exts is None:
-            def norm(x: Any) -> frozenset[str]:
-                return frozenset(e.lower().lstrip(".") for e in x)
-            r = norm(self.raw.RAW_EXTS)
-            self._exts = (r, norm(self.raw.IMAGE_EXTS) - r)
-        return self._exts
+        from . import retouch
+        return retouch

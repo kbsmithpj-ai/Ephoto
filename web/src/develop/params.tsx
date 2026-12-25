@@ -1,27 +1,29 @@
 /** Controls bound to one field of the edit. Each subscribes to its own number only, so a slider tick re-renders one row. */
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { useRef } from 'react'
 import type { ReactNode } from 'react'
 import { ChevronRight, Eye } from 'lucide-react'
 import { useDevelop } from '../state/develop'
 import type { SectionKey } from '../types/edits'
-import { defaultEdit } from '../types/edits'
-import { Slider, Toggle, useMenu } from '../ui/kit'
-import { DEFAULTS, dev, get, patch, resetSections, sectionModified, ui } from './actions'
+import { cx, listen, percent, Slider, Toggle, useMenu, type SliderProps } from '../ui/kit'
+import { DEFAULTS, dev, get, patch, pick, resetSections, sectionModified, ui } from './actions'
 import { useUi } from './ui'
 
 export const signed = (v: number, dec = 0) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(dec)
+export const cap = (s: string) => s[0].toUpperCase() + s.slice(1)
 
-export interface ParamProps {
-  /** dotted path into EditParams */
+export const TINT_TRACK = 'linear-gradient(90deg,#4f9a57,#777,#b65aa6)', HUE_TRACK = 'linear-gradient(90deg,#c44,#cc4,#4c4,#4cc,#44c,#c4c,#c44)'
+
+interface ParamProps {
+  /** dotted path into EditParams; its last part is the label, unless one is given */
   p: string
-  label: string; min?: number; max?: number; step?: number; def?: number
+  label?: string; min?: number; max?: number; step?: number; def?: number
   track?: string; format?: (v: number) => string; title?: string; disabled?: boolean
   /** drag state, used for live helper views */
   onActive?(on: boolean): void
   /** history entry name when the row label is ambiguous on its own */
   name?: string
 }
-export function Param({ p, label, min = -100, max = 100, step = 1, def, track, format, title, disabled, onActive, name }: ParamProps) {
+export function Param({ p, label = cap(p.split('.').at(-1)!), min = -100, max = 100, step = 1, def, track, format, title, disabled, onActive, name }: ParamProps) {
   const value = useDevelop((s) => get(s.edit, p) as number)
   const active = useRef(false)
   const dec = step < 1 ? Math.ceil(-Math.log10(step)) : 0
@@ -34,6 +36,19 @@ export function ParamToggle({ p, label }: { p: string; label: string }) {
   return <Toggle label={label} checked={v} onChange={(x) => patch(p, x, `${label} ${x ? 'on' : 'off'}`, true)} />
 }
 
+/** a Param that runs from 0 to 100 */
+export const Percent = (o: ParamProps) => <Param min={0} max={100} {...o} />
+export const LookStrength = () => <Param p="look.amount" label="Look strength" min={0} max={200} def={100} format={percent} />
+/** a slider in percent for a value kept as 0..1 */
+export const Fraction = ({ value, onChange, ...o }: Omit<SliderProps, 'min' | 'max'> & { min?: number }) =>
+  <Slider min={0} max={100} value={Math.round(value * 100)} onChange={(v) => onChange(v / 100)} {...o} />
+
+/** Call back once when the pointer is let go anywhere, or the window loses focus. */
+export function onRelease(done: () => void) {
+  const up = () => { stop(); done() }, stop = listen(globalThis, { pointerup: up, blur: up })
+}
+const sectionsAll = (open: boolean) => Object.fromEntries(Object.keys(ui().sections).map((k) => [k, open]))
+
 /** Collapsible section wired to one or more edit sections: modified dot, reset, press-and-hold to compare, solo mode. */
 export function EditSection({ id, title, keys, children, actions }: { id: string; title: string; keys: SectionKey[]; children: ReactNode; actions?: ReactNode }) {
   const open = useUi((s) => !!s.sections[id])
@@ -41,22 +56,15 @@ export function EditSection({ id, title, keys, children, actions }: { id: string
   const menu = useMenu()
   const toggle = (alt: boolean) => {
     const { solo, sections } = ui()
-    const others = solo !== alt ? Object.fromEntries(Object.keys(sections).map((k) => [k, false])) : sections
-    ui().set({ sections: { ...others, [id]: !open } })
+    ui().set({ sections: { ...(solo !== alt ? sectionsAll(false) : sections), [id]: !open } })
   }
-  const hold = () => {
-    const d = defaultEdit(), e = { ...dev().edit }
-    for (const k of keys) (e as any)[k] = (d as any)[k]
-    ui().set({ preview: e })
-    const up = () => { ui().set({ preview: null }); removeEventListener('pointerup', up); removeEventListener('blur', up) }
-    addEventListener('pointerup', up); addEventListener('blur', up)
-  }
+  const hold = () => { ui().set({ preview: { ...dev().edit, ...pick(DEFAULTS, keys) } }); onRelease(() => ui().set({ preview: null })) }
   return (
-    <section className={open ? 'sec open' : 'sec'}>
+    <section className={cx('sec', open && 'open')}>
       <header onContextMenu={(e) => menu.open(e, [
-        { label: 'Only one section open at a time', checked: ui().solo, onSelect: () => ui().set({ solo: !ui().solo, sections: { ...Object.fromEntries(Object.keys(ui().sections).map((k) => [k, false])), [id]: true } }) },
-        { label: 'Expand all', onSelect: () => ui().set({ solo: false, sections: Object.fromEntries(Object.keys(ui().sections).map((k) => [k, true])) }) },
-        { label: 'Collapse all', onSelect: () => ui().set({ sections: Object.fromEntries(Object.keys(ui().sections).map((k) => [k, false])) }) },
+        { label: 'Only one section open at a time', checked: ui().solo, onSelect: () => ui().set({ solo: !ui().solo, sections: { ...sectionsAll(false), [id]: true } }) },
+        { label: 'Expand all', onSelect: () => ui().set({ solo: false, sections: sectionsAll(true) }) },
+        { label: 'Collapse all', onSelect: () => ui().set({ sections: sectionsAll(false) }) },
         'sep',
         { label: `Copy ${title.toLowerCase()} settings`, onSelect: () => dev().copy(keys) },
         { label: `Reset ${title.toLowerCase()}`, disabled: !modified, onSelect: () => resetSections(keys, title) },
@@ -72,35 +80,26 @@ export function EditSection({ id, title, keys, children, actions }: { id: string
   )
 }
 
+export const Row = ({ label, children }: { label: ReactNode; children: ReactNode }) => <div className="dv-row"><span className="dv-lab">{label}</span>{children}</div>
 export function SubHead({ children, right }: { children: ReactNode; right?: ReactNode }) { return <div className="dv-sub"><span>{children}</span>{right}</div> }
 
-/** Element size, tracked. */
-export function useSize<T extends HTMLElement>(): [React.RefObject<T | null>, { w: number; h: number }] {
-  const ref = useRef<T>(null)
-  const [s, set] = useState({ w: 0, h: 0 })
-  useLayoutEffect(() => {
-    const el = ref.current!, ro = new ResizeObserver(() => set({ w: el.clientWidth, h: el.clientHeight }))
-    ro.observe(el); set({ w: el.clientWidth, h: el.clientHeight })
-    return () => ro.disconnect()
-  }, [])
-  return [ref, s]
-}
-
-/** Pointer drag with capture. Returns the onPointerDown handler. */
-export function useDrag(start: (e: React.PointerEvent) => null | void | { move(ev: PointerEvent, dx: number, dy: number): void; up?(ev: PointerEvent, moved: boolean): void }) {
-  return useCallback((e: React.PointerEvent) => {
-    if (e.button !== 0) return
-    const h = start(e)
-    if (!h) return
-    e.preventDefault(); e.stopPropagation()
-    const x = e.clientX, y = e.clientY, id = e.pointerId
-    let moved = false
-    const move = (ev: PointerEvent) => { if (ev.pointerId !== id) return; moved ||= Math.hypot(ev.clientX - x, ev.clientY - y) > 2; if (moved) h.move(ev, ev.clientX - x, ev.clientY - y) }
-    const up = (ev: PointerEvent) => {
-      if (ev.pointerId !== id) return
-      removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up)
-      h.up?.(ev, moved)
-    }
-    addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up)
-  }, [start])
+/** Pointer drag, followed anywhere on screen. Returns the onPointerDown handler. A drag ends without effect when another photo opens under it. */
+export const useDrag = (start: (e: React.PointerEvent) => null | void | { move(ev: PointerEvent, dx: number, dy: number): void; up?(ev: PointerEvent, moved: boolean): void }) => (e: React.PointerEvent) => {
+  if (e.button !== 0) return
+  const h = start(e)
+  if (!h) return
+  e.preventDefault(); e.stopPropagation()
+  const x = e.clientX, y = e.clientY, id = e.pointerId, { photoId } = dev()
+  let moved = false
+  const move = (ev: PointerEvent) => {
+    if (ev.pointerId !== id || dev().photoId !== photoId) return
+    moved ||= Math.hypot(ev.clientX - x, ev.clientY - y) > 2
+    if (moved) h.move(ev, ev.clientX - x, ev.clientY - y)
+  }
+  const up = (ev: PointerEvent) => {
+    if (ev.pointerId !== id) return
+    stop()
+    if (dev().photoId === photoId) h.up?.(ev, moved)
+  }
+  const stop = listen(globalThis, { pointermove: move, pointerup: up, pointercancel: up })
 }

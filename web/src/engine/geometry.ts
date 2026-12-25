@@ -5,11 +5,11 @@
  * Lens plane: centred on the photo, unit = half the diagonal of the source.
  * photo = flip(turn(x)): quarter turns first, then flips as the viewer sees them.
  */
-import type { EditParams } from '../types/edits'
+import type { CropRect, EditParams } from '../types/edits'
 import type { LensProfile } from '../types/models'
 import type { ViewState } from './types'
 import type { M3 } from './math'
-import { clamp, inv3, mul3, num } from './math'
+import { bisect, clamp, columns, hermite, ID3, inv3, mul3, num, pct, TAB_W, whole } from './math'
 
 /** a rectangle of output pixels to render */
 export interface Frame {
@@ -19,10 +19,14 @@ export interface Frame {
   /** position of the frame's corner inside the whole output, in output px */ x0: number; y0: number
 }
 
-export const LENS_N = 1024
 /** the table covers radii 0..LENS_R half diagonals */
 export const LENS_R = 1.5
+/** everything a Geometry depends on: compare this before building one */
+export const geometryKey = (W: number, H: number, { lens: L, transform, orient, crop }: EditParams, lens: LensProfile | null, ignoreCrop = false): string =>
+  JSON.stringify([W, H, L.profile, L.distortion, L.vignetting, L.ca, L.manualDistortion, L.manualVignette, transform, orient, ignoreCrop ? null : crop, lens?.name ?? null])
 
+/** a point through a homography, and its distance to the plane it is projected from */
+const project = (m: M3, x: number, y: number): [number, number, number] => { const w = m[6] * x + m[7] * y + m[8]; return [(m[0] * x + m[1] * y + m[2]) / w, (m[3] * x + m[4] * y + m[5]) / w, w] }
 /** Catmull-Rom through the profile knots, held flat beyond the ends */
 function knotAt(knots: number[], v: number[], r: number): number {
   const n = Math.min(knots.length, v.length)
@@ -33,13 +37,12 @@ function knotAt(knots: number[], v: number[], r: number): number {
   while (r > knots[i + 1]) i++
   const h = knots[i + 1] - knots[i], t = (r - knots[i]) / h
   const m0 = i > 0 ? (v[i + 1] - v[i - 1]) / (knots[i + 1] - knots[i - 1]) : 0, m1 = i < n - 2 ? (v[i + 2] - v[i]) / (knots[i + 2] - knots[i]) : (v[i + 1] - v[i]) / h
-  const t2 = t * t, t3 = t2 * t
-  return (2 * t3 - 3 * t2 + 1) * v[i] + (t3 - 2 * t2 + t) * h * m0 + (3 * t2 - 2 * t3) * v[i + 1] + (t3 - t2) * h * m1
+  return hermite(t, h, v[i], m0, v[i + 1], m1)
 }
 
 export class Geometry {
   /** RGBA per radius: source radius / corrected radius, red scale, blue scale, vignetting gain. Alpha and CA are indexed by SOURCE radius. */
-  readonly table = new Float32Array(LENS_N * 4)
+  readonly table = new Float32Array(TAB_W * 4)
   readonly hasCa: boolean
   readonly warps: boolean
   /** half diagonal of the source in full-res px */
@@ -54,67 +57,59 @@ export class Geometry {
 
   constructor(readonly W: number, readonly H: number, edit: EditParams, lens: LensProfile | null, ignoreCrop = false) {
     const L = edit.lens, T = edit.transform, O = edit.orient
-    this.key = JSON.stringify([W, H, L.profile, L.distortion, L.vignetting, L.ca, L.manualDistortion, L.manualVignette, T, O, ignoreCrop ? null : edit.crop, lens?.name ?? null])
+    this.key = geometryKey(W, H, edit, lens, ignoreCrop)
     this.hd = Math.hypot(W, H) / 2
     const hx = W / 2 / this.hd, hy = H / 2 / this.hd
     // ---- radial table
     const p = L.profile ? lens : null
-    const kd = clamp(num(L.distortion, 100), 0, 200) / 100, kv = clamp(num(L.vignetting, 100), 0, 200) / 100
-    const md = clamp(num(L.manualDistortion), -100, 100) / 100, mv = clamp(num(L.manualVignette), -100, 100) / 100
+    const kd = pct(L.distortion, 0, 200, 100), kv = pct(L.vignetting, 0, 200, 100)
+    const md = pct(L.manualDistortion), mv = pct(L.manualVignette)
     const manual = (r: number) => (md >= 0 ? 1 - 0.28 * md * r * r : (1 - 0.28 * md * r * r) / (1 - 0.28 * md))
     this.hasCa = !!p && L.ca && [...p.caRed, ...p.caBlue].some((x) => Math.abs(x - 1) > 1e-6)
-    for (let i = 0; i < LENS_N; i++) {
-      const r = (i / (LENS_N - 1)) * LENS_R, o = i * 4
+    for (let i = 0; i < TAB_W; i++) {
+      const r = (i / (TAB_W - 1)) * LENS_R, o = i * 4
       this.table[o] = Math.max(0.2, (p ? 1 + (knotAt(p.knots, p.distortion, r) - 1) * kd : 1) * manual(r))
       this.table[o + 1] = p && L.ca ? knotAt(p.knots, p.caRed, r) : 1
       this.table[o + 2] = p && L.ca ? knotAt(p.knots, p.caBlue, r) : 1
       const g = p ? 1 + (Math.max(knotAt(p.knots, p.vignetting, r), 0.1) - 1) * kv : 1
       this.table[o + 3] = Math.max(0.05, g) * 2 ** (1.6 * mv * Math.min(r, 1.1) ** 3)
     }
-    this.warps = this.hasCa || Array.from({ length: LENS_N }, (_, i) => this.table[i * 4]).some((x) => Math.abs(x - 1) > 1e-7)
-    for (let i = 1, p = 0; i < LENS_N; i++) { const r = (i / (LENS_N - 1)) * LENS_R, q = r * this.table[i * 4]; if (q <= p) { this.rTop = ((i - 1) / (LENS_N - 1)) * LENS_R; break } p = q }
+    this.warps = this.hasCa || this.table.some((x, i) => i % 4 === 0 && Math.abs(x - 1) > 1e-7)
+    for (let i = 1, p = 0; i < TAB_W; i++) { const r = (i / (TAB_W - 1)) * LENS_R, q = r * this.table[i * 4]; if (q <= p) { this.rTop = ((i - 1) / (TAB_W - 1)) * LENS_R; break } p = q }
     // ---- perspective, in lens-plane units
     const deg = Math.PI / 180, F = 1.55
-    const av = clamp(num(T.vertical), -100, 100) / 100 * 28 * deg, ah = clamp(num(T.horizontal), -100, 100) / 100 * 28 * deg
+    const av = pct(T.vertical) * 28 * deg, ah = pct(T.horizontal) * 28 * deg
     const cv = Math.cos(av), sv = Math.sin(av), ch = Math.cos(ah), sh = Math.sin(ah)
     // rotate the image plane about its horizontal / vertical axis and re-project; the centre keeps its size
     const Rv: M3 = [1, 0, 0, 0, cv, 0, 0, -sv / F, 1], Rh: M3 = [ch, 0, 0, 0, 1, 0, sh / F, 0, 1]
-    const rot = clamp(num(T.rotate), -45, 45) * deg, asp = clamp(num(T.aspect), -100, 100) / 100, sc = clamp(num(T.scale, 100), 10, 400) / 100
+    const rot = clamp(num(T.rotate), -45, 45) * deg, asp = pct(T.aspect), sc = pct(T.scale, 10, 400, 100)
     const sx = sc * 2 ** (-asp * 0.5), sy = sc * 2 ** (asp * 0.5), cr = Math.cos(rot), sr = Math.sin(rot)
-    const A: M3 = [sx * cr, -sx * sr, 2 * hx * clamp(num(T.offsetX), -100, 100) / 100, sy * sr, sy * cr, -2 * hy * clamp(num(T.offsetY), -100, 100) / 100, 0, 0, 1]
+    const A: M3 = [sx * cr, -sx * sr, 2 * hx * pct(T.offsetX), sy * sr, sy * cr, -2 * hy * pct(T.offsetY), 0, 0, 1]
     let M = mul3(A, mul3(Rh, Rv))
     // ---- quarter turns, flips; now in full-res px about the photo centre
     const turns = ((Math.round(num(O.turns)) % 4) + 4) % 4
-    const Q: M3 = turns === 1 ? [0, -1, 0, 1, 0, 0, 0, 0, 1] : turns === 2 ? [-1, 0, 0, 0, -1, 0, 0, 0, 1] : turns === 3 ? [0, 1, 0, -1, 0, 0, 0, 0, 1] : [1, 0, 0, 0, 1, 0, 0, 0, 1]
+    const Q = [ID3, [0, -1, 0, 1, 0, 0, 0, 0, 1], [-1, 0, 0, 0, -1, 0, 0, 0, 1], [0, 1, 0, -1, 0, 0, 0, 0, 1]][turns]
     const fx = (O.flipH ? -1 : 1) * this.hd, fy = (O.flipV ? -1 : 1) * this.hd
     M = mul3([fx, 0, 0, 0, fy, 0, 0, 0, 1], mul3(Q, M))
     const PW = turns % 2 ? H : W, PH = turns % 2 ? W : H
     // ---- crop
-    const c = ignoreCrop ? null : edit.crop
-    if (c) {
-      const w = clamp(num(c.w, 1), 0.002, 4), h = clamp(num(c.h, 1), 0.002, 4), th = clamp(num(c.angle), -180, 180) * deg, ct = Math.cos(th), st = Math.sin(th)
-      this.outW = w * PW; this.outH = h * PH
-      const tx = (num(c.cx, 0.5) - 0.5) * PW, ty = (num(c.cy, 0.5) - 0.5) * PH
-      M = mul3([ct, -st, this.outW / 2 - ct * tx + st * ty, st, ct, this.outH / 2 - st * tx - ct * ty, 0, 0, 1], M)
-    } else {
-      this.outW = PW; this.outH = PH
-      M = mul3([1, 0, PW / 2, 0, 1, PH / 2, 0, 0, 1], M)
-    }
-    this.toOut = M; this.fromOut = inv3(M)
+    const c: Partial<CropRect> = (!ignoreCrop && edit.crop) || {}, th = clamp(num(c.angle), -180, 180) * deg, ct = Math.cos(th), st = Math.sin(th), tx = (num(c.cx, 0.5) - 0.5) * PW, ty = (num(c.cy, 0.5) - 0.5) * PH
+    this.outW = clamp(num(c.w, 1), 0.002, 4) * PW; this.outH = clamp(num(c.h, 1), 0.002, 4) * PH
+    this.toOut = mul3([ct, -st, this.outW / 2 - ct * tx + st * ty, st, ct, this.outH / 2 - st * tx - ct * ty, 0, 0, 1], M); this.fromOut = inv3(this.toOut)
   }
 
-  size(): { width: number; height: number } { return { width: Math.max(1, Math.round(this.outW)), height: Math.max(1, Math.round(this.outH)) } }
+  size(): { width: number; height: number } { return { width: whole(this.outW), height: whole(this.outH) } }
 
   private tab(r: number, ch: number): number {
-    const f = Math.min(r / LENS_R, 1) * (LENS_N - 1), i = Math.min(LENS_N - 2, Math.floor(f)), t = this.table
+    const f = Math.min(r / LENS_R, 1) * (TAB_W - 1), i = Math.min(TAB_W - 2, Math.floor(f)), t = this.table
     return t[i * 4 + ch] + (t[i * 4 + 4 + ch] - t[i * 4 + ch]) * (f - i)
   }
   /** output full-res px -> source 0..1 (may fall outside) */
   outToSource(x: number, y: number): [number, number] | null {
-    const m = this.fromOut, w = m[6] * x + m[7] * y + m[8]
+    const [px, py, w] = project(this.fromOut, x, y)
     // behind the projection plane?
-    if (!(w * (m[6] * this.outW / 2 + m[7] * this.outH / 2 + m[8]) > 0)) return null
-    const px = (m[0] * x + m[1] * y + m[2]) / w, py = (m[3] * x + m[4] * y + m[5]) / w, f = this.tab(Math.hypot(px, py), 0)
+    if (!(w * project(this.fromOut, this.outW / 2, this.outH / 2)[2] > 0)) return null
+    const f = this.tab(Math.hypot(px, py), 0)
     return [px * f * this.hd / this.W + 0.5, py * f * this.hd / this.H + 0.5]
   }
   /** source 0..1 -> output full-res px */
@@ -123,22 +118,19 @@ export class Geometry {
     let r = rs
     if (this.warps && rs > 1e-9) {
       // g(r) = r * f(r) is increasing up to rTop: bisect to float precision
-      let a = 0, b = this.rTop < LENS_R ? this.rTop : Math.max(1.6, rs * 1.6)
-      const top = b * this.tab(b, 0)
-      if (rs > top) return null
-      for (let i = 0; i < 48; i++) { const m = (a + b) / 2; if (m * this.tab(m, 0) < rs) a = m; else b = m }
-      r = (a + b) / 2
+      const top = this.rTop < LENS_R ? this.rTop : Math.max(1.6, rs * 1.6)
+      if (rs > top * this.tab(top, 0)) return null
+      r = bisect(0, top, 48, (x) => x * this.tab(x, 0) < rs)
     }
-    const k = rs > 1e-9 ? r / rs : 1, x = sx * k, y = sy * k, m = this.toOut, w = m[6] * x + m[7] * y + m[8]
-    if (!(w > 1e-6)) return null
-    return [(m[0] * x + m[1] * y + m[2]) / w, (m[3] * x + m[4] * y + m[5]) / w]
+    const k = rs > 1e-9 ? r / rs : 1, [x, y, w] = project(this.toOut, sx * k, sy * k)
+    return w > 1e-6 ? [x, y] : null
   }
   /** pixel index inside a frame -> lens plane, for the shaders (column-major) */
   frameMatrix(f: Frame): Float32Array {
     const m = mul3(this.fromOut, [1 / f.s, 0, f.x0 / f.s, 0, 1 / f.s, f.y0 / f.s, 0, 0, 1])
     // keep the numbers near 1 for half-precision-minded drivers
     const k = 1 / Math.max(Math.abs(m[8]), 1e-9)
-    return new Float32Array([m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]].map((x) => x * k))
+    return Float32Array.from(columns(m), (x) => x * k)
   }
 }
 

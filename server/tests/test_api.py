@@ -153,6 +153,9 @@ def test_missing_original(c, ids, tmp_path):
     # a different photo is refused, the right one brings its neighbours with it
     r = c.post(f"/api/photos/{ids[0]}/locate", json={"path": str(tmp_path / "moved/1.RAF")})
     assert r.status_code == 409 and "0.RAF" in r.json()["detail"]
+    twin = make_photo(tmp_path / "other/0.RAF", 8, taken="2025-01-02T03:04:05")
+    r = c.post(f"/api/photos/{ids[0]}/locate", json={"path": twin})
+    assert r.status_code == 409 and "same name" in r.json()["detail"]
     p = c.post(f"/api/photos/{ids[0]}/locate", json={"path": str(tmp_path / "moved/0.RAF")}).json()
     assert not p["missing"] and p["folder"] == str(tmp_path / "moved")
     assert {q["folder"] for q in c.get("/api/photos").json()} == {str(tmp_path / "moved")}
@@ -177,6 +180,18 @@ def test_remove_and_trash(c, ids, tmp_path, monkeypatch):
     assert [p["id"] for p in c.get("/api/photos").json()] == ids[:2]
     c.post("/api/photos/remove", json={"ids": ids})
     assert c.get("/api/photos").json() == [] and (tmp_path / "pics/0.RAF").exists()
+
+
+def test_deleting_an_old_photo_spares_the_new_one_with_its_name(c, tmp_path, monkeypatch):
+    """The card was formatted since, and its numbering started over."""
+    trashed = []
+    monkeypatch.setattr(fsbrowse, "trash", trashed.append)
+    f = make_photo(tmp_path / "card/DSCF1.RAF", 1)
+    wait(c, c.post("/api/import", json={"paths": [f]}).json())
+    make_photo(f, 2, taken="2025-01-02T03:04:05")
+    os.utime(f, (2e9, 2e9))
+    c.post("/api/photos/remove", json={"ids": [c.get("/api/photos").json()[0]["id"]], "deleteFiles": True})
+    assert trashed == [] and c.get("/api/photos").json() == []
 
 
 def test_upload(c, tmp_path):
@@ -206,6 +221,17 @@ def test_fs(c, tmp_path, monkeypatch):
     assert [(p["name"], p["kind"]) for p in c.get("/api/fs").json()["places"] if p["kind"] in ("camera", "volume")] == [("X-T3", "camera"), ("Disk", "volume")]
     assert c.get("/api/fs", params={"path": str(tmp_path / "no")}).status_code == 404
     assert "not a folder" in c.get("/api/fs", params={"path": str(tmp_path / "fs/top.jpg")}).json()["detail"]
+
+
+def test_fs_never_looks_inside_folders_macos_guards(c, tmp_path, monkeypatch):
+    home = tmp_path / "Users/me"
+    make_photo(home / "Desktop/1.RAF", 1)
+    make_photo(home / "work/2.RAF", 2)
+    monkeypatch.setattr(fsbrowse, "MAC", True)
+    monkeypatch.setattr(fsbrowse, "_volumes", lambda: [])
+    monkeypatch.setenv("HOME", str(home))
+    for folder, counts in ((home, {"Desktop": 0, "work": 1}), (home.parent, {"me": 1}), (home / "Desktop", {"1.RAF": 1})):
+        assert {e["name"]: e["photoCount"] for e in c.get("/api/fs", params={"path": str(folder)}).json()["entries"]} == counts
 
 
 @pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs an ordinary user")
@@ -262,6 +288,7 @@ def test_events_and_disconnects_on_a_real_server(tmp_path, b):
     t = threading.Thread(target=server.run)
     t.start()
     while not server.started:
+        assert t.is_alive(), "port 18734 is taken"
         time.sleep(0.01)
     base = "http://127.0.0.1:18734/api"
     got = []

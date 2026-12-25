@@ -31,8 +31,8 @@ TYPES = {".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css"
 
 def create_app(home: str | os.PathLike, port: int = 8720, dev: bool = False, backends: Backends | None = None, static: Path = STATIC) -> Any:
     """The ASGI application. `app.services` holds the catalog, jobs and caches."""
-    os.environ["EPHOTO_HOME"] = str(Path(home).expanduser().resolve())
     services = Services(home, backends)
+    os.environ["EPHOTO_HOME"] = str(services.home)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -47,32 +47,22 @@ def create_app(home: str | os.PathLike, port: int = 8720, dev: bool = False, bac
     for mod in (system, photos, edits, pixels, importing, library):
         app.include_router(mod.router, prefix="/api")
 
-    @app.exception_handler(UserError)
-    async def _user(_: Request, e: UserError) -> Response:
-        return JSONBytes({"detail": str(e)}, e.status)
-
-    @app.exception_handler(ClientGone)
-    async def _gone(_: Request, e: ClientGone) -> Response:
-        return Response(status_code=499)
-
-    @app.exception_handler(HTTPException)
-    async def _http(_: Request, e: HTTPException) -> Response:
-        return JSONBytes({"detail": "Ephoto doesn’t have that." if e.status_code == 404 else str(e.detail)}, e.status_code)
-
-    @app.exception_handler(RequestValidationError)
-    async def _invalid(_: Request, e: RequestValidationError) -> Response:
-        err = e.errors()[0]
-        where = ".".join(str(x) for x in err["loc"] if x not in ("body", "query", "path"))
-        return JSONBytes({"detail": f"That request wasn’t understood{f' ({where})' if where else ''}: {err['msg']}."}, 422)
-
-    @app.exception_handler(OSError)
-    async def _os(_: Request, e: OSError) -> Response:
-        err = friendly_os_error(e, str(e.filename or "That file"))
-        return JSONBytes({"detail": str(err)}, err.status)
-
-    @app.exception_handler(Exception)
-    async def _any(_: Request, e: Exception) -> Response:
+    async def answer(_: Request, e: Exception) -> Response:
+        if isinstance(e, ClientGone):
+            return Response(status_code=499)
+        if isinstance(e, OSError):
+            e = friendly_os_error(e, str(e.filename or "That file"))
+        if isinstance(e, UserError):
+            return JSONBytes({"detail": str(e)}, e.status)
+        if isinstance(e, HTTPException):
+            return JSONBytes({"detail": "Ephoto doesn’t have that." if e.status_code == 404 else str(e.detail)}, e.status_code)
+        if isinstance(e, RequestValidationError):
+            err = e.errors()[0]
+            where = ".".join(str(x) for x in err["loc"] if x not in ("body", "query", "path"))
+            return JSONBytes({"detail": f"That request wasn’t understood{f' ({where})' if where else ''}: {err['msg']}."}, 422)
         return JSONBytes({"detail": f"Something went wrong inside Ephoto ({type(e).__name__}). The window you started it from has the details."}, 500)
+    for kind in (UserError, ClientGone, HTTPException, RequestValidationError, OSError, Exception):
+        app.add_exception_handler(kind, answer)
 
     root = static.resolve()
 

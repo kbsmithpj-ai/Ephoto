@@ -117,19 +117,16 @@ def remove_model(name: str) -> bool:
 def session(name: str):
     """Shared onnxruntime session, or None when the model or the runtime is missing."""
     with _lock:
-        s = _sessions.get(name)
-        if s is not None:
-            return s
-        p = path_of(name)
-        if p is None:
-            return None
-        try:
-            import onnxruntime as ort
-        except ImportError:
-            return None
-        o = ort.SessionOptions()
-        o.log_severity_level = 4
-        o.intra_op_num_threads = max(1, min(4, os.cpu_count() or 1))
-        s = ort.InferenceSession(str(p), o, providers=["CPUExecutionProvider"])
-        _sessions[name] = s
-        return s
+        if name not in _sessions:
+            p = path_of(name)
+            if p is None:
+                return None
+            try:
+                import onnxruntime as ort
+            except ImportError:
+                return None
+            o = ort.SessionOptions()
+            o.log_severity_level = 4
+            o.intra_op_num_threads = max(1, min(4, os.cpu_count() or 1))
+            _sessions[name] = ort.InferenceSession(str(p), o, providers=["CPUExecutionProvider"])
+        return _sessions[name]

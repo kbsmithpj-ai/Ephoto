@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Starts Ephoto. The first run sets up a private copy of what it needs in .venv, next to this file; nothing else on
-# the computer is changed. Options after the file name go to Ephoto, for example: ./start.sh --no-browser
+# the computer is changed. (Ephoto.app sets EPHOTO_PARTS to keep that copy outside the app.) Options after the file
+# name go to Ephoto, for example: ./start.sh --no-browser
 set -o pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-VENV="$ROOT/.venv"
+PARTS="${EPHOTO_PARTS:-$ROOT}"
+VENV="$PARTS/.venv"
 PY="$VENV/bin/python"
 REQ="$ROOT/requirements.txt"
 STAMP="$VENV/.ephoto-installed"
 LOG="$VENV/install.log"
-TOOLS="$ROOT/.tools"
+TOOLS="$PARTS/.tools"
 unset PYTHONHOME PYTHONPATH
 
 fail() {
@@ -78,6 +80,7 @@ if ! works || ! cmp -s "$REQ" "$STAMP"; then
   if [ -f "$STAMP" ] && works; then echo "Updating Ephoto's parts…"
   else echo "Setting up Ephoto. This happens once, downloads about 150 MB and takes a few minutes."; fi
   UV="" base=""
+  mkdir -p "$PARTS"
   if ! works; then
     [ ! -e "$VENV" ] || rm -rf "$VENV" || fail "The folder $VENV can't be replaced. Delete it, then start Ephoto again."
     if base="$(find_python)"; then
@@ -87,7 +90,7 @@ if ! works || ! cmp -s "$REQ" "$STAMP"; then
       get_uv || no_python
       UV_PYTHON_PREFERENCE=only-managed UV_PYTHON_INSTALL_DIR="$TOOLS/python" "$UV" venv --quiet --seed --python 3.13 "$VENV" || no_python
     fi
-    works || fail "Ephoto couldn't set itself up in $ROOT." "Check that you can save files there and that the disk isn't full."
+    works || fail "Ephoto couldn't set itself up in $PARTS." "Check that you can save files there and that the disk isn't full."
   fi
   "$PY" -m pip install --disable-pip-version-check --no-input --only-binary :all: --prefer-binary -r "$REQ" 2>&1 \
     | tee "$LOG" | while IFS= read -r line; do

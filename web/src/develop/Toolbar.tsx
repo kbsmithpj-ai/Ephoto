@@ -1,12 +1,12 @@
 import { ArrowLeftRight, ClipboardCopy, ClipboardPaste, Columns2, Layers, PanelBottom, PanelLeft, PanelRight, Redo2, RotateCcw, Undo2, WandSparkles } from 'lucide-react'
-import { openBatch, openCopySettings, openSync } from '../batch'
 import { mod } from '../library/photoMenu'
-import { useDevelop } from '../state/develop'
+import { openBatch, openCopySettings, openSync } from '../shell/dialogs'
+import { useDevelop, useDevOf } from '../state/develop'
 import { useLibrary } from '../state/library'
 import { Button, IconButton, useMenu } from '../ui/kit'
 import { dev, ui } from './actions'
-import { fillZoom, fitZoom } from './geometry'
-import { currentView, outSize, zoomTo } from './view'
+import { onRelease } from './params'
+import { currentView, zoomTo } from './view'
 import { useUi } from './ui'
 
 function Zoom() {
@@ -19,9 +19,8 @@ function Zoom() {
   ]
   const at = (z: number) => view.mode === 'free' && Math.abs(view.zoom - z) < 0.001
   return <div className="dv-zoom" role="group" aria-label="Zoom">
-    <button type="button" disabled={cropping} className={view.mode === 'fit' ? 'on' : ''} title="Fit in window  (Z)" onClick={() => zoomTo('fit')}>Fit</button>
-    <button type="button" disabled={cropping} className={view.mode === 'fill' ? 'on' : ''} title="Fill the window" onClick={() => zoomTo('fill')}>Fill</button>
-    <button type="button" disabled={cropping} className={at(1) ? 'on' : ''} title="Actual pixels  (Z)" onClick={() => zoomTo(1)}>100%</button>
+    {([['Fit', 'Fit in window  (Z)', 'fit', view.mode === 'fit'], ['Fill', 'Fill the window', 'fill', view.mode === 'fill'], ['100%', 'Actual pixels  (Z)', 1, at(1)]] as const).map(([label, title, to, on]) =>
+      <button type="button" key={label} disabled={cropping} className={on ? 'on' : ''} title={title} onClick={() => zoomTo(to)}>{label}</button>)}
     <button type="button" disabled={cropping} className="num pct" title="More zoom levels" onClick={(e) => menu.open(e, items)}>{cropping ? 'Crop' : none ? '' : at(1) || view.mode !== 'free' ? `${pct}%` : <b>{pct}%</b>}</button>
     {menu.node}
   </div>
@@ -36,7 +35,7 @@ function UndoRedo() {
 }
 
 export function Toolbar() {
-  const before = useDevelop((s) => s.before), split = useDevelop((s) => s.compareSplit !== null), clip = useDevelop((s) => s.clipboard), ready = useDevelop((s) => !!s.info), edited = useDevelop((s) => !!s.info && (s.index > 0 || s.history[0]?.label === 'Opened'))
+  const { before, clipboard: clip } = useDevOf('before', 'clipboard'), split = useDevelop((s) => s.compareSplit !== null), ready = useDevelop((s) => !!s.info), edited = useDevelop((s) => !!s.info && (s.index > 0 || s.history[0]?.label === 'Opened'))
   const { left, right, film } = useUi(), n = useLibrary((s) => s.selection.size), menu = useMenu()
   const name = useLibrary((s) => s.photos.get(s.activeId ?? '')?.fileName ?? '')
   return (
@@ -46,7 +45,7 @@ export function Toolbar() {
       <span className="gap" />
       <Zoom />
       <span className="gap" />
-      <IconButton label="Hold to see the original" keys="\" active={before} onPointerDown={() => { dev().set({ before: true }); const up = () => { dev().set({ before: false }); removeEventListener('pointerup', up); removeEventListener('blur', up) }; addEventListener('pointerup', up); addEventListener('blur', up) }}><ArrowLeftRight size={16} /></IconButton>
+      <IconButton label="Hold to see the original" keys="\" active={before} onPointerDown={() => { dev().set({ before: true }); onRelease(() => dev().set({ before: false })) }}><ArrowLeftRight size={16} /></IconButton>
       <IconButton label="Split before and after" keys="Y" active={split} onClick={() => dev().set({ compareSplit: split ? null : 0.5, before: false })}><Columns2 size={16} /></IconButton>
       <IconButton label="Reset all edits" keys={`${mod}⇧R`} disabled={!edited} onClick={() => dev().resetAll()}><RotateCcw size={15} /></IconButton>
       <div className="dv-name" title={name}>{name}</div>
@@ -61,4 +60,3 @@ export function Toolbar() {
     </div>
   )
 }
-export { fillZoom, fitZoom, outSize }

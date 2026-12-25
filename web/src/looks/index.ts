@@ -1,5 +1,5 @@
 import type { LookLut } from '../engine/types'
-import { buildLut } from './build'
+import { buildLut, type LookDef } from './build'
 import { composeCube, parseCube } from './cube'
 import { DEFINITIONS } from './definitions'
 
@@ -9,12 +9,16 @@ export interface LookMeta { id: string; name: string; group: 'Fujifilm' | 'Black
 /** Show this wherever the looks are listed. */
 export const LOOKS_NOTE = 'These looks are Ephoto’s own interpretations, tuned by eye. They are not Fujifilm’s in-camera processing and will not match it exactly. Film simulation names belong to Fujifilm.'
 
-export const LOOK_GROUPS: LookMeta['group'][] = ['Base', 'Fujifilm', 'Black & white', 'Film stocks', 'Creative', 'My LUTs']
+type Group = LookMeta['group']
+export const LOOK_GROUPS = [...Object.keys(DEFINITIONS), 'My LUTs'] as Group[]
+const defs = new Map<string, LookDef>()
 /** built-in looks in display order; LUTs added with registerCube are appended */
-export const LOOKS: LookMeta[] = DEFINITIONS.map(({ def, ...m }) => ({ ...m, mono: !!def.mono }))
-
-const defs = new Map(DEFINITIONS.map((d) => [d.id, d.def]))
+export const LOOKS: LookMeta[] = Object.entries(DEFINITIONS).flatMap(([group, looks]) => looks.map(([id, name, description, def]) => {
+  defs.set(id, def)
+  return { id, name, group: group as Group, description, mono: !!def.mono }
+}))
 const cache = new Map<string, LookLut>()
+const cubeKey = (id: string) => (id.startsWith('lut:') ? id : `lut:${id}`)
 
 /** builds + caches; null when unknown (engine then falls back to 'standard') */
 export function getLookLut(id: string): LookLut | null {
@@ -29,9 +33,7 @@ export function getLookLut(id: string): LookLut | null {
 
 /** parse .cube text and register it under `lut:<id>`. Throws an Error with a plain message if the file is unusable. */
 export function registerCube(id: string, name: string, text: string): LookMeta {
-  const cube = parseCube(text)
-  const key = id.startsWith('lut:') ? id : `lut:${id}`
-  const lut = composeCube(cube, getLookLut('standard')!)
+  const cube = parseCube(text), key = cubeKey(id), lut = composeCube(cube, getLookLut('standard')!)
   const meta: LookMeta = { id: key, name: name.replace(/\.cube$/i, '').trim() || cube.title || 'Untitled LUT', group: 'My LUTs', description: cube.size3d ? `Your ${cube.size3d}-point LUT, applied after the Standard look` : 'Your tone curve LUT, applied after the Standard look', mono: lut.mono }
   cache.set(key, lut)
   const i = LOOKS.findIndex((l) => l.id === key)
@@ -39,7 +41,7 @@ export function registerCube(id: string, name: string, text: string): LookMeta {
   return meta
 }
 export function unregisterCube(id: string): void {
-  const key = id.startsWith('lut:') ? id : `lut:${id}`, i = LOOKS.findIndex((l) => l.id === key)
+  const key = cubeKey(id), i = LOOKS.findIndex((l) => l.id === key)
   cache.delete(key)
   if (i >= 0) LOOKS.splice(i, 1)
 }

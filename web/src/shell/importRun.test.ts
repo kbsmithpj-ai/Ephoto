@@ -7,7 +7,7 @@ vi.mock('../batch/run', () => ({ nPhotos: (n: number) => `${n} photos`, runRecip
 vi.mock('./session', () => ({ putJob: vi.fn(), whenJobEnds: (id: string) => new Promise((r) => { h.ends[id] = r }), useSession: { getState: () => ({ settings: {} }) } }))
 vi.mock('../ui/toast', () => ({ toast: { show() {}, error() {}, success() {} } }))
 import { useLibrary } from '../state/library'
-import { startImport, withoutPairs } from './importRun'
+import { filesFromDrop, startImport, withoutPairs } from './importRun'
 
 beforeEach(() => useLibrary.setState({ photos: new Map() }))
 test('two imports at once keep to their own photos', async () => {
@@ -20,4 +20,11 @@ test('two imports at once keep to their own photos', async () => {
 test('a RAW and its camera JPEG dropped together are one photo', () => {
   const f = (n: string) => new File([], n), r = withoutPairs(['DSCF1.RAF', 'dscf1.JPG', 'DSCF2.JPG', 'DSCF1.tif'].map(f))
   expect(r.files.map((x) => x.name)).toEqual(['DSCF1.RAF', 'DSCF2.JPG', 'DSCF1.tif']); expect(r.paired).toBe(1)
+})
+test('one file that can’t be read does not hide the rest of a dropped folder', async () => {
+  const file = (name: string, ok = true) => ({ name, fullPath: '/day/' + name, isFile: true, file: (yes: (f: File) => void, no: (e: Error) => void) => (ok ? yes(new File([], name)) : no(new Error('gone'))) })
+  const batches = [[file('1.RAF', false), file('2.RAF'), file('3.RAF')], []]
+  const folder = { name: 'day', isFile: false, isDirectory: true, fullPath: '/day', createReader: () => ({ readEntries: (yes: (e: unknown[]) => void) => yes(batches.shift()!) }) }
+  const files = await filesFromDrop({ items: [{ webkitGetAsEntry: () => folder }], files: [] } as unknown as DataTransfer)
+  expect(files.map((f) => f.name)).toEqual(['2.RAF', '3.RAF'])
 })

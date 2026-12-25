@@ -1,16 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import { getLookLut, LOOKS, LOOKS_NOTE, registerCube, unregisterCube } from '.'
-import { lookEncode } from '../engine/types'
-import { apply3, compressGamut, fromOklab, REC2020_TO_SRGB, sampleLattice, SRGB_TO_REC2020, srgbDecode, srgbEncode, toOklab } from './color'
-import type { Vec3 } from './color'
+import { app3 as apply3, clamp, fromOklab, SRGB_TO_WORK as SRGB_TO_REC2020, srgbDecode, srgbEncode, toOklab, WORK_TO_OUT } from '../engine/math'
+import type { V3 as Vec3 } from '../engine/math'
+import { compressGamut, sampleLattice } from './color'
 import { compileLook } from './build'
 import { DEFINITIONS } from './definitions'
 import { parseCube } from './cube'
 
 const FUJI = 'provia velvia astia classic-chrome pro-neg-std pro-neg-hi eterna acros acros-ye acros-r acros-g mono mono-ye mono-r mono-g sepia classic-neg nostalgic-neg eterna-bleach reala-ace'.split(' ')
+const REC2020_TO_SRGB = WORK_TO_OUT.srgb
+const lookEncode = (x: number) => clamp((Math.log2(Math.max(x, 1e-9) / 0.18) + 9) / 18, 0, 1)
 const look = (id: string, r: number, g = r, b = r): Vec3 => { const l = getLookLut(id)!; return sampleLattice(l.data, l.size, lookEncode(r), lookEncode(g), lookEncode(b), [0, 0, 0]) }
 const lum = (v: Vec3) => 0.2627 * srgbDecode(v[0]) + 0.678 * srgbDecode(v[1]) + 0.0593 * srgbDecode(v[2])
-const lch = (v: Vec3) => { const [L, a, b] = toOklab(srgbDecode(v[0]), srgbDecode(v[1]), srgbDecode(v[2])); return { L, C: Math.hypot(a, b), h: (Math.atan2(b, a) * 180) / Math.PI } }
+const lch = (v: Vec3) => { const [L, a, b] = toOklab(v.map(srgbDecode)); return { L, C: Math.hypot(a, b), h: (Math.atan2(b, a) * 180) / Math.PI } }
 const turn = (a: number, b: number) => ((a - b + 540) % 360) - 180
 
 describe('catalogue', () => {
@@ -75,13 +77,13 @@ describe.each(LOOKS.map((l) => l.id))('%s', (id) => {
     if (lut.mono) return
     let prev = NaN
     for (let h = 0; h <= 360; h += 2) {
-      const c = fromOklab(0.62, 0.08 * Math.cos((h * Math.PI) / 180), 0.08 * Math.sin((h * Math.PI) / 180)), q = lch(look(id, Math.max(c[0], 1e-4), Math.max(c[1], 1e-4), Math.max(c[2], 1e-4)))
+      const c = fromOklab([0.62, 0.08 * Math.cos((h * Math.PI) / 180), 0.08 * Math.sin((h * Math.PI) / 180)]), q = lch(look(id, Math.max(c[0], 1e-4), Math.max(c[1], 1e-4), Math.max(c[2], 1e-4)))
       if (q.C > 0.03 && !Number.isNaN(prev)) { const d = turn(q.h, prev); expect(d).toBeGreaterThan(-0.6); expect(d).toBeLessThan(9) }
       prev = q.C > 0.03 ? q.h : NaN
     }
   })
   it('33 points are enough: lattice matches the exact maths', () => {
-    const f = compileLook(DEFINITIONS.find((d) => d.id === id)!.def), out: Vec3 = [0, 0, 0]
+    const f = compileLook(Object.values(DEFINITIONS).flat().find(([x]) => x === id)![3]), out: Vec3 = [0, 0, 0]
     let worst = 0, sum = 0, n = 0, s = 7
     const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647
     for (let i = 0; i < 1500; i++) {

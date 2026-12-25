@@ -1,9 +1,10 @@
 /** Pure building blocks for recipes: what each step does to one edit. No network, no stores. */
+import { clamp } from '../engine/math'
+import { applyPreset } from '../presets'
 import type { CropRect, EditParams, HealOp, SectionKey } from '../types/edits'
 import { copySections, defaultEdit, mergeEdit, uid } from '../types/edits'
-import type { AnalyzeResult, BlemishCandidate, Photo, RecipeStep } from '../types/models'
+import type { AnalyzeResult, BlemishCandidate, Photo, Preset, RecipeStep } from '../types/models'
 
-const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 const tidy = (v: number, d = 100) => Math.round(v * d) / d || 0
 
 /** 'fresh' recipes start over but never lose framing or retouching. Rotation and perspective stay too: the crop is drawn on top of them. */
@@ -85,16 +86,29 @@ export function cropTo(e: EditParams, ratio: number, p: Size): EditParams {
   return { ...e, crop: insidePhoto({ ...c, w: nw / p.w, h: nh / p.h, aspect }, p) }
 }
 
+/** What a step makes of an edit. Steps that do something else (heal, rate, export) leave it as it is. `size` is asked for only where it is needed */
+export async function applyStep(e: EditParams, s: RecipeStep, photo: PhotoSize | undefined, by: { size(): PhotoSize; preset(id: string): Preset | undefined; analyze(): Promise<AnalyzeResult> }): Promise<EditParams> {
+  switch (s.type) {
+    case 'preset': { const p = by.preset(s.presetId); return p ? applyPreset(e, p, s.amount) : e }
+    case 'settings': return applySettings(e, s, photo)
+    case 'autoTone': return applyAutoTone(e, (await by.analyze()).tone, s.strength)
+    case 'autoWb': { const { wb } = await by.analyze(); return { ...e, wb: { mode: 'auto', temp: Math.round(wb.temp), tint: Math.round(wb.tint) } } }
+    case 'autoStraighten': return straighten(e, (await by.analyze()).straighten, turnedSize(by.size(), e))
+    case 'crop': return cropTo(e, s.aspect, turnedSize(by.size(), e))
+    default: return e
+  }
+}
+
 /** Turn detected spots into heals, skipping any already covered by an existing heal. */
-export function addSpots(e: EditParams, spots: BlemishCandidate[], photo: Pick<Photo, 'width' | 'height'>): EditParams {
+export function addSpots(e: EditParams, spots: BlemishCandidate[], photo: PhotoSize): EditParams {
   const L = Math.max(photo.width, photo.height), sx = photo.width / L, sy = photo.height / L
   const dist = (ax: number, ay: number, bx: number, by: number) => Math.hypot((ax - bx) * sx, (ay - by) * sy)
   const covered = (x: number, y: number, r: number, h: HealOp): boolean => {
     const s = h.shape
-    if (s.type === 'spot') return dist(x, y, s.x, s.y) < Math.max(s.r, r)
-    return s.pts.some(([px, py], i) => {
-      if (!i) return dist(x, y, px, py) < Math.max(s.r, r)
-      const [qx, qy] = s.pts[i - 1], dx = (px - qx) * sx, dy = (py - qy) * sy, n = dx * dx + dy * dy
+    // a spot is a stroke of one point
+    const pts = s.type === 'spot' ? [[s.x, s.y]] : s.pts
+    return pts.some(([px, py], i) => {
+      const [qx, qy] = pts[i - 1] ?? [px, py], dx = (px - qx) * sx, dy = (py - qy) * sy, n = dx * dx + dy * dy
       const t = n ? clamp((((x - qx) * sx) * dx + ((y - qy) * sy) * dy) / n, 0, 1) : 0
       return dist(x, y, qx + (px - qx) * t, qy + (py - qy) * t) < Math.max(s.r, r)
     })

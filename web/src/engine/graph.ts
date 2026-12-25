@@ -1,21 +1,21 @@
 /** One dirty-tracked render graph for one view of the photo. Each stage remembers the inputs it was last drawn with and is skipped when they match. */
 import type { EditParams, Mask } from '../types/edits'
 import type { PhotoInfo } from '../types/models'
-import type { Fmt, Gpu, Tex, UniformValue } from './gl'
+import type { Box, Fmt, Gpu, ProgramName, Tex, Uniforms, UniformValue } from './gl'
 import type { Frame, Geometry } from './geometry'
-import { LENS_N } from './geometry'
 import type { MaskStore } from './masks'
-import type { M3, OutSpace } from './math'
-import { clamp, flatInverseTable, inv3, num, WORK_TO_OUT, WORK_TO_XYZ } from './math'
+import type { OutSpace } from './math'
+import { clamp, columns, inv3, num, pct, TAB_W, unrollTable, WORK_TO_OUT, WORK_TO_XYZ } from './math'
 import { activeMasks, curveRow, hueRow, maskAdjust, toneParams } from './params'
-import * as S from './shaders'
+import { ROW } from './shaders'
 import type { Source } from './source'
 import { aiMaskKey } from './types'
 
-export interface LookRef { id: string; tex: WebGLTexture | null; size: number; flat: boolean; rev: number }
+/** a look's LUT on the GPU. null = the plain curve used for files that arrive already rendered */
+export interface LookRef { id: string; lut: Tex | null }
 export interface GraphInput {
   info: PhotoInfo; src: Source; masks: MaskStore; geo: Geometry; frame: Frame; edit: EditParams
-  look: LookRef; standard: LookRef; grain: Tex
+  look: LookRef; standard: LookRef; /** null when the edit has no grain */ grain: Tex | null
   /** texture size to allocate (>= frame); keeps textures alive while zooming */
   alloc: [number, number]
 }
@@ -24,25 +24,23 @@ export interface FinalOptions {
   /** canvas height when drawing to the canvas (flips y) */ canvasH?: number
   space: OutSpace
   /** 255 dithers for 8 bit; 0 = no dither */ levels: number
-  clip?: { shadows: boolean; highlights: boolean }; overlay?: { maskId: string; color: [number, number, number]; opacity: number; solo: boolean } | null
-  spot?: number | null; sharpenMask?: boolean; scissor?: [number, number, number, number]
+  clip?: { shadows: boolean; highlights: boolean }; /** id of the mask to show in red */ overlay?: string
+  spot?: number; sharpenMask?: boolean; scissor?: Box
 }
-const cm = (m: M3): number[] => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]]
 export const outLuma = (sp: OutSpace): number[] => {
   // luminance weights of the output primaries, from Y = L_work * (out -> work)
   const inv = inv3(WORK_TO_OUT[sp]), y = [WORK_TO_XYZ[3], WORK_TO_XYZ[4], WORK_TO_XYZ[5]], w = [0, 1, 2].map((c) => y[0] * inv[c] + y[1] * inv[3 + c] + y[2] * inv[6 + c]), s = w[0] + w[1] + w[2]
   return w.map((x) => x / s)
 }
 
-interface NoisePlan { doC: boolean; doL: boolean; steps: number; lsteps: number; sc: number; tc: number; sy: number; h: number; tl: number; lmax: number; lglob: number; k: number; defringe: number; reach: number }
-export function noisePlan(e: EditParams, info: PhotoInfo, s: number, localMax: number): NoisePlan {
-  const n = e.detail.noise, sigma = clamp(num(info.noise) || 0.004, 0.0005, 0.08), sv = sigma * 1.178 * Math.min(1, s) ** 0.8
-  const c = clamp(num(n.color), 0, 100) / 100, cd = clamp(num(n.colorDetail, 50), 0, 100) / 100, l0 = clamp(num(n.luminance), 0, 100) / 100, l = clamp(l0 + localMax, 0, 1), ld = clamp(num(n.lumDetail, 50), 0, 100) / 100
-  const sC = sv * 1.9, soft = 1.5 - cd, R = (8 + 44 * c) * s
+const noiseOf = (info: PhotoInfo) => clamp(num(info.noise) || 0.004, 0.0005, 0.08)
+function noisePlan(e: EditParams, info: PhotoInfo, s: number, localMax: number) {
+  const n = e.detail.noise, sv = noiseOf(info) * 1.178 * Math.min(1, s) ** 0.8, c = pct(n.color, 0), l0 = pct(n.luminance, 0), l = clamp(l0 + localMax, 0, 1)
+  const sC = sv * 1.9, soft = 1.5 - pct(n.colorDetail, 0, 100, 50), R = (8 + 44 * c) * s
   const doC = c > 0 && s > 0.1, doL = l > 0 && s > 0.1, steps = clamp(Math.ceil(Math.log2(R / 4 + 1)), 1, 5), lsteps = clamp(Math.round(Math.log2(Math.max(s, 0.1) * 8)), 1, 3)
   return {
     doC, doL, steps, lsteps, sc: sC * (1.4 + 8 * c) * soft, tc: sC * (1.4 + 4 * c) * soft, sy: Math.max(5 * sv, 0.04),
-    h: sv * (0.35 + 4.2 * l ** 1.25), tl: sv * (0.6 + 6.5 * l) * (1.35 - ld), lmax: l, lglob: l0, k: 0.004, defringe: clamp(num(e.lens.defringe), 0, 100) / 100,
+    h: sv * (0.35 + 4.2 * l ** 1.25), tl: sv * (0.6 + 6.5 * l) * (1.35 - pct(n.lumDetail, 0, 100, 50)), lmax: l, lglob: l0, k: 0.004, defringe: pct(e.lens.defringe, 0),
     reach: (doC ? 4 * (2 ** steps - 1) + 2 : 0) + (doL ? 2 * (2 ** lsteps - 1) + 1 : 0),
   }
 }
@@ -51,193 +49,148 @@ export const reach = (e: EditParams, info: PhotoInfo, s: number): number =>
   noisePlan(e, info, s, activeMasks(e).some((m) => num(m.adjust?.noise) > 0) ? 1 : 0).reach + Math.ceil(16 * Math.max(0.5, s)) + 6
 
 export class Graph {
+  /** textures by name, least recently used first */
   private T = new Map<string, { t: Tex; used: number; fmt: Fmt }>()
-  private keys = new Map<string, string>()
-  private weights = new Map<string, { t: Tex; key: string; used: number }>()
+  /** what each row of the lookup table texture holds */
+  private rows: string[] = []
   private tick = 0
   private aw = 0; private ah = 0
   private inp!: GraphInput
-  private tone!: ReturnType<typeof toneParams>
   /** stage outputs of the last run */
-  pix!: Tex; geoTex!: Tex; main!: Tex
-  private fine: Tex | null = null
-  private maskRev = ''
-  /** number of stages redrawn by the last run, for tests and the profiler */
-  ran: string[] = []
+  geoTex!: Tex
+  private pix!: Tex; private main!: Tex; private fine: Tex | null = null
+  /** set when a debug view needs the sharpening signal even at amount 0 */
+  wantFine = false
   constructor(private gpu: Gpu) {}
 
   private tex(name: string, fmt: Fmt = 'rgba16f', w = this.aw, h = this.ah, linear = true): Tex {
     let e = this.T.get(name)
-    if (e && (e.t.w !== w || e.t.h !== h || e.fmt !== fmt)) { this.gpu.free(e.t); this.T.delete(name); e = undefined }
-    if (!e) this.T.set(name, (e = { t: this.gpu.tex(w, h, fmt, { linear }), used: 0, fmt }))
+    if (e && (e.t.w !== w || e.t.h !== h || e.fmt !== fmt)) { this.drop(name); e = undefined }
+    e ??= { t: this.gpu.tex(w, h, fmt, { linear }), used: 0, fmt }
     e.used = this.tick
+    this.T.delete(name); this.T.set(name, e)
     return e.t
   }
-  /** true when the stage must run; remembers the new key */
-  private stale(stage: string, key: string): boolean { if (this.keys.get(stage) === key) return false; this.keys.set(stage, key); this.ran.push(stage); return true }
-  private lens(): Record<string, UniformValue> { const g = this.inp.geo; return { uOutToLens: g.frameMatrix(this.inp.frame), uHalf: [g.W / 2 / g.hd, g.H / 2 / g.hd] } }
-  private vp(): [number, number, number, number] { return [0, 0, this.inp.frame.w, this.inp.frame.h] }
+  private drop(name: string): void { this.gpu.free(this.T.get(name)?.t); this.T.delete(name) }
+  /** true when a stage has to draw its texture again; remembers the new key */
+  private stale(t: Tex, key: string): boolean { if (t.key === key) return false; t.key = key; return true }
+  private tab(): Tex { return this.tex('tab', 'rgba32f', TAB_W, Object.keys(ROW).length, false) }
+  private row(row: number, key: string, make: () => Float32Array): void { if (this.rows[row] !== key) { this.rows[row] = key; this.gpu.sub(this.tab(), 'rgba32f', row, 1, make()) } }
+  private lens(): Uniforms { const g = this.inp.geo; return { uOutToLens: g.frameMatrix(this.inp.frame), uHalf: [g.W / 2 / g.hd, g.H / 2 / g.hd] } }
 
   /** everything up to display-encoded Rec.2020 */
   run(i: GraphInput): void {
-    this.inp = i; this.tick++; this.ran = []
-    if (i.alloc[0] !== this.aw || i.alloc[1] !== this.ah) {
-      this.release(false); this.aw = i.alloc[0]; this.ah = i.alloc[1]
-    }
-    const { gpu } = this, { frame: f, edit: e, info, src, geo } = i, G = gpu, base = num(info.baselineEv), flat = src.flat
-    this.tone = toneParams(e, info)
+    this.inp = i; this.tick++
+    if (i.alloc[0] !== this.aw || i.alloc[1] !== this.ah) { this.release(false); [this.aw, this.ah] = i.alloc }
+    const { gpu: G } = this, { frame: f, edit: e, info, src, geo } = i, base = num(info.baselineEv), p = toneParams(e, info), box: Box = [0, 0, f.w, f.h], reg = [f.w, f.h]
     // ---- tables
-    const tab = this.tex('tab', 'rgba32f', S.TAB_W, S.TAB_H, false)
-    if (this.keys.get('t3') === undefined) { this.keys.set('t3', '1'); const r = flatInverseTable(S.TAB_W), d = new Float32Array(S.TAB_W * 4); r.forEach((x, k) => { d[k * 4] = x }); G.sub(tab, 'rgba32f', 0, S.ROW.unroll, S.TAB_W, 1, d) }
-    if (this.stale('lensTab', geo.key)) G.sub(tab, 'rgba32f', 0, S.ROW.lens, LENS_N, 1, geo.table)
-    if (this.tone.curve && this.stale('curveTab', JSON.stringify(e.curve))) G.sub(tab, 'rgba32f', 0, S.ROW.curves, S.TAB_W, 1, curveRow(e))
-    if ((this.tone.hue || this.tone.bw) && this.stale('hueTab', JSON.stringify([e.hsl, e.bw]))) G.sub(tab, 'rgba32f', 0, S.ROW.hue, S.TAB_W, 1, hueRow(e))
-    const frameKey = [f.w, f.h, f.s, f.x0, f.y0].join(), geoKey = `${src.rev};${frameKey};${geo.key}`
+    const tab = this.tab()
+    this.row(ROW.unroll, 'fixed', () => { const d = new Float32Array(TAB_W * 4); unrollTable().forEach((x, k) => { d[k * 4] = x }); return d })
+    this.row(ROW.lens, geo.key, () => geo.table)
+    if (p.curve) this.row(ROW.curves, JSON.stringify(e.curve), () => curveRow(e))
+    if (p.hue || p.bw) this.row(ROW.hue, JSON.stringify([e.hsl, e.bw]), () => hueRow(e))
 
     // ---- 1 geometry
-    this.geoTex = this.tex('geo')
-    if (this.stale('geo', geoKey)) G.pass(G.prog('geo', S.GEO), this.geoTex, this.vp(), { uSrc: src.tex, uTab: tab }, { ...this.lens(), uSrcSize: [src.w, src.h], uMaxLod: src.levels.length - 1, uCa: geo.hasCa, uFlat: flat })
+    const geoKey = `${src.rev};${[f.w, f.h, f.s, f.x0, f.y0].join()};${geo.key}`, geoTex = (this.geoTex = this.tex('geo'))
+    if (this.stale(geoTex, geoKey)) G.pass('GEO', geoTex, box, { uSrc: src.tex, uTab: tab }, { ...this.lens(), uSrcSize: [src.w, src.h], uMaxLod: src.levels.length - 1, uCa: geo.hasCa, uFlat: src.flat })
 
     // ---- masks (before noise reduction, which can be driven locally)
-    const list = activeMasks(e).filter((m) => m.components.every((c) => c.shape.type !== 'ai' || i.masks.hasAi(aiMaskKey(c.shape.kind, c.shape.point))))
-    const used = list.map((m) => ({ m, a: maskAdjust(m.adjust, m.amount) })).filter((x) => x.a) as { m: Mask; a: { adj: number[]; noise: number } }[]
-    const masked = used.some((x) => x.a.adj.some((v) => v !== 0)), localNoise = used.reduce((s, x) => Math.max(s, x.a.noise), 0), anyNoise = used.some((x) => x.a.noise !== 0)
-    i.masks.baseEv = base
-    if (used.length) {
-      const items = used.map((x) => ({ ...x, w: this.weight(x.m, geoKey) }))
-      this.maskRev = items.map((x) => x.w.key + JSON.stringify(x.a)).join('#') + geoKey
-      const g = G.gl
-      if (masked) {
-        const D = [0, 1, 2, 3].map((k) => this.tex('d' + k))
-        if (this.stale('deltas', this.maskRev)) {
-          G.target(D); g.clearColor(0, 0, 0, 0); g.clear(g.COLOR_BUFFER_BIT)
-          for (const x of items) { const w = this.weight(x.m, geoKey); g.enable(g.BLEND); g.blendEquation(g.FUNC_ADD); g.blendFunc(g.ONE, g.ONE); G.pass(G.prog('maskAcc', S.MASK_ACC), D, this.vp(), { uW: w.t }, { uInvert: x.m.invert, uAdj: x.a.adj }, { blend: true }) }
-          g.disable(g.BLEND)
-        }
-      }
-      if (anyNoise) {
-        const N = this.tex('dn', 'r16f')
-        if (this.stale('noiseMap', this.maskRev)) {
-          G.target([N]); g.clearColor(0, 0, 0, 0); g.clear(g.COLOR_BUFFER_BIT)
-          for (const x of items) if (x.a.noise) { const w = this.weight(x.m, geoKey); g.enable(g.BLEND); g.blendEquation(g.FUNC_ADD); g.blendFunc(g.ONE, g.ONE); G.pass(G.prog('maskAcc1', S.MASK_ACC1), N, this.vp(), { uW: w.t }, { uInvert: x.m.invert, uAdj: x.a.noise }, { blend: true }) }
-          g.disable(g.BLEND)
-        }
-      }
-    } else this.maskRev = ''
+    const used = activeMasks(e).filter((m) => m.components.every((c) => c.shape.type !== 'ai' || i.masks.hasAi(aiMaskKey(c.shape.kind, c.shape.point))))
+      .flatMap((m) => { const a = maskAdjust(m.adjust, m.amount); return a ? [{ m, ...a, key: i.masks.describe(m) }] : [] })
+    const local = (k: number) => used.some((x) => x.adj[k] !== 0), masked = used.some((x) => x.adj.some((v) => v !== 0)), localNoise = used.reduce((s, x) => Math.max(s, x.noise), 0), anyNoise = used.some((x) => x.noise !== 0)
+    const maskKey = used.length ? used.map((x) => x.key + JSON.stringify([x.adj, x.noise])).join('#') + geoKey : ''
+    const add = (name: ProgramName, out: Tex[], of: (x: (typeof used)[0]) => UniformValue) => {
+      if (!this.stale(out[0], maskKey)) return
+      G.clear(out)
+      for (const x of used) if (of(x)) G.pass(name, out, box, { uW: this.weight(x.m, x.key) }, { uInvert: x.m.invert, uAdj: of(x) }, { blend: ['ONE', 'ONE'] })
+    }
+    const D = masked ? [0, 1, 2, 3].map((k) => this.tex('d' + k)) : [], noiseMap = anyNoise ? this.tex('dn', 'r16f') : null
+    if (masked) add('MASK_ACC', D, (x) => x.adj)
+    if (noiseMap) add('MASK_ACC1', [noiseMap], (x) => x.noise)
 
     // ---- 2 noise, defringe
-    const np = noisePlan(e, info, Math.min(f.s, 4), localNoise), nrOn = np.doC || np.doL || np.defringe > 0
+    const np = noisePlan(e, info, Math.min(f.s, 4), localNoise)
     let pixKey = geoKey
-    if (nrOn) {
-      pixKey += ';' + JSON.stringify([np, anyNoise ? this.maskRev : ''])
-      const nr = this.tex('nr')
-      if (this.stale('noise', pixKey)) {
-        const reg = [f.w, f.h], hw = Math.ceil(f.w / 2), hh = Math.ceil(f.h / 2), aw = Math.ceil(this.aw / 2), ah = Math.ceil(this.ah / 2)
-        let ch: Tex | null = null, lu: Tex | null = null
-        if (np.doC) {
-          let a = this.tex('c0', 'rgba16f', aw, ah), b = this.tex('c1', 'rgba16f', aw, ah)
-          G.pass(G.prog('nrCpack', S.NR_CPACK), a, [0, 0, hw, hh], { uTex: this.geoTex }, { uK: np.k, uReg: reg })
-          for (let k = 0; k < np.steps; k++) { G.pass(G.prog('nrChroma', S.NR_CHROMA), b, [0, 0, hw, hh], { uTex: a }, { uK: np.k, uReg: [hw, hh], uStep: 1 << k, uSc: np.sc * 0.8 ** k, uSy: np.sy }); [a, b] = [b, a] }
-          ch = a
+    this.pix = geoTex
+    if (np.doC || np.doL || np.defringe > 0) {
+      pixKey += ';' + JSON.stringify([np, noiseMap && maskKey])
+      const nr = (this.pix = this.tex('nr'))
+      if (this.stale(nr, pixKey)) {
+        const half = [Math.ceil(f.w / 2), Math.ceil(f.h / 2)]
+        /** pack the picture, then smooth it in widening steps between two textures; returns the last one */
+        const smooth = (pack: ProgramName, step: ProgramName, pair: [Tex, Tex], [w, h]: number[], steps: number, u: (k: number) => Uniforms): Tex => {
+          let [a, b] = pair
+          G.pass(pack, a, [0, 0, w, h], { uTex: geoTex }, { uK: np.k, uReg: reg })
+          for (let k = 0; k < steps; k++) { G.pass(step, b, [0, 0, w, h], { uTex: a }, { uK: np.k, uReg: [w, h], uStep: 1 << k, ...u(k) }); [a, b] = [b, a] }
+          return a
         }
-        if (np.doL) {
-          let a = this.tex('l0', 'rg16f'), b = this.tex('l1', 'rg16f')
-          G.pass(G.prog('nrLpack', S.NR_LPACK), a, this.vp(), { uTex: this.geoTex }, { uK: np.k, uReg: reg })
-          for (let k = 0; k < np.lsteps; k++) { G.pass(G.prog('nrLuma', S.NR_LUMA), b, this.vp(), { uTex: a }, { uK: np.k, uReg: reg, uStep: 1 << k, uH: np.h * 0.75 ** k }); [a, b] = [b, a] }
-          lu = a
-        }
-        G.pass(G.prog('nrCombine', S.NR_COMBINE), nr, this.vp(), { uTex: this.geoTex, uChroma: ch, uLuma: lu, uLocal: anyNoise ? this.tex('dn', 'r16f') : null },
-          { uK: np.k, uReg: reg, uHalfReg: [hw, hh], uDoC: np.doC, uDoL: np.doL, uTc: np.tc, uSy: np.sy, uTl: np.tl, uAmt: [np.lglob, anyNoise ? 1 : 0, np.lmax > 0 ? 1 / np.lmax : 0], uDefringe: np.defringe, uScale: f.s })
+        const c = (name: string) => this.tex(name, 'rgba16f', Math.ceil(this.aw / 2), Math.ceil(this.ah / 2))
+        const chroma = np.doC ? smooth('NR_CPACK', 'NR_CHROMA', [c('c0'), c('c1')], half, np.steps, (k) => ({ uSc: np.sc * 0.8 ** k, uSy: np.sy })) : null
+        const luma = np.doL ? smooth('NR_LPACK', 'NR_LUMA', [this.tex('l0', 'rg16f'), this.tex('l1', 'rg16f')], reg, np.lsteps, (k) => ({ uH: np.h * 0.75 ** k })) : null
+        G.pass('NR_COMBINE', nr, box, { uTex: geoTex, uChroma: chroma, uLuma: luma, uLocal: noiseMap },
+          { uK: np.k, uReg: reg, uHalfReg: half, uDoC: np.doC, uDoL: np.doL, uTc: np.tc, uSy: np.sy, uTl: np.tl, uAmt: [np.lglob, anyNoise ? 1 : 0, np.lmax > 0 ? 1 / np.lmax : 0], uDefringe: np.defringe, uScale: f.s })
       }
-      this.pix = nr
-    } else this.pix = this.geoTex
+    }
 
     // ---- fine detail
-    const sh = e.detail.sharpen, locFine = masked && used.some((x) => x.a.adj[13] !== 0), tex = this.tone.pres[1] !== 0 || (masked && used.some((x) => x.a.adj[8] !== 0))
-    const hasFine = this.tone.col[2] > 0 || locFine || tex || !!this.wantFine
-    let fineKey = ''
-    if (hasFine) {
-      const t = this.tex('fine'), h = this.tex('fineH'), s = Math.min(f.s, 8), rad = clamp(num(sh.radius, 1), 0.3, 3)
-      fineKey = pixKey + JSON.stringify([rad, sh.detail, sh.masking, tex, base])
-      if (this.stale('fine', fineKey)) {
-        const u = { uBase: 2 ** base, uReg: [f.w, f.h], uTexel: [1 / this.aw, 1 / this.ah], uSigS: Math.max(0.22, rad * 0.78 * s), uSigT: Math.max(0.5, 5.5 * s), uTexture: tex }
-        G.pass(G.prog('fineH', S.FINE_H), h, this.vp(), { uTex: this.pix }, u)
-        G.pass(G.prog('fineV', S.FINE_V), t, this.vp(), { uTex: h }, { ...u, uDetail: clamp(num(sh.detail), 0, 100) / 100, uMasking: clamp(num(sh.masking), 0, 100) / 100, uSigma: clamp(num(info.noise) || 0.004, 0.0005, 0.08) * Math.min(1, s) ** 0.8, uHf: clamp((s - 0.35) / 0.5, 0, 1) * (s > 1 ? 1 / s : 1) })
+    const sh = e.detail.sharpen, texture = p.pres[1] !== 0 || local(8), hasFine = p.col[2] > 0 || local(13) || texture || this.wantFine
+    const fine = (this.fine = hasFine ? this.tex('fine') : null)
+    if (fine) {
+      const h = this.tex('fineH'), s = Math.min(f.s, 8), rad = clamp(num(sh.radius, 1), 0.3, 3)
+      if (this.stale(fine, pixKey + JSON.stringify([rad, sh.detail, sh.masking, texture, base]))) {
+        const u = { uBase: 2 ** base, uReg: reg, uTexel: [1 / this.aw, 1 / this.ah], uSigS: Math.max(0.22, rad * 0.78 * s), uSigT: Math.max(0.5, 5.5 * s), uTexture: texture }
+        G.pass('FINE_H', h, box, { uTex: this.pix }, u)
+        G.pass('FINE_V', fine, box, { uTex: h }, { ...u, uDetail: pct(sh.detail, 0), uMasking: pct(sh.masking, 0), uSigma: noiseOf(info) * Math.min(1, s) ** 0.8, uHf: clamp((s - 0.35) / 0.5, 0, 1) * (s > 1 ? 1 / s : 1) })
       }
-      this.fine = t
-    } else this.fine = null
+    }
 
     // ---- glow
-    const p = this.tone, glow = p.glow[0] > 0 || p.glow[1] > 0
-    let glowKey = ''
-    if (glow) {
-      const [w, h] = src.glowSize(960), [w2, h2] = src.glowSize(256), a = this.tex('g1', 'rgba16f', w, h), b = this.tex('g2', 'rgba16f', w2, h2)
-      glowKey = JSON.stringify([src.rev, p.pre, p.exposure + base])
-      if (this.stale('glow', glowKey)) {
-        src.lowres('glowSrc', S.GLOW_SRC, a, tab, { uPre: cm(p.pre), uGain: 2 ** (p.exposure + base) })
-        G.pass(G.prog('boxDown', S.BOX_DOWN), b, [0, 0, w2, h2], { uTex: a }, { uTexel: [1 / w2, 1 / h2] })
-        const long = Math.max(w, h); src.blurInPlace(a, long * 0.0045); src.blurInPlace(b, Math.max(w2, h2) * 0.026)
-      }
+    const [g1, g2] = p.glow[0] > 0 || p.glow[1] > 0 ? ([['g1', 960], ['g2', 256]] as const).map(([name, long]) => this.tex(name, 'rgba16f', ...src.size(long))) : [null, null]
+    if (g1 && g2 && this.stale(g1, JSON.stringify([src.rev, p.pre, p.exposure + base]))) {
+      src.lowres('GLOW_SRC', g1, tab, { uPre: columns(p.pre), uGain: 2 ** (p.exposure + base) })
+      G.pass('BOX_DOWN', g2, [0, 0, g2.w, g2.h], { uTex: g1 }, { uTexel: [1 / g2.w, 1 / g2.h] })
+      src.blur(g1, Math.max(g1.w, g1.h) * 0.0045); src.blur(g2, Math.max(g2.w, g2.h) * 0.026)
     }
 
     // ---- 3-7 tone, colour, look
-    const gd = src.guides(tab), haze = p.pres[3] !== 0 || (masked && used.some((x) => x.a.adj[10] !== 0)) ? src.hazeMap(tab) : null
-    this.main = this.tex('main')
-    const mk = JSON.stringify([p, base, i.look.id, i.look.rev, i.standard.rev, !!haze]) + pixKey + fineKey + (masked ? this.maskRev : '') + glowKey + (p.curve ? this.keys.get('curveTab') : '') + (p.hue || p.bw ? this.keys.get('hueTab') : '')
-    if (this.stale('main', mk)) {
+    const guide = src.guides(tab), haze = p.pres[3] !== 0 || local(10) ? src.hazeMap(tab) : null, main = (this.main = this.tex('main'))
+    if (this.stale(main, [JSON.stringify([p, base, i.look.id, i.look.lut?.id, i.standard.lut?.id, !!haze]), pixKey, fine?.key, masked && maskKey, g1?.key, p.curve && this.rows[ROW.curves], (p.hue || p.bw) && this.rows[ROW.hue]].join('|'))) {
       const ow = geo.outW * f.s, oh = geo.outH * f.s, rr = Math.max(0, p.vig[1]), m = Math.sqrt(ow * oh), hx = (ow + (m - ow) * rr) / 2, hy = (oh + (m - oh) * rr) / 2
-      const three: Record<string, WebGLTexture> = {}, any = i.look.tex ?? i.standard.tex ?? this.dummy3d()
-      three.uLookA = i.look.tex ?? any; three.uLookB = i.standard.tex ?? any
-      G.pass(G.prog('main', S.MAIN), this.main, this.vp(), {
-        uPix: this.pix, uTab: tab, uFine: this.fine, uBaseL: gd.L, uBaseM: gd.M, uHaze: haze, uGlow1: glow ? this.tex('g1', 'rgba16f', ...src.glowSize(960)) : null, uGlow2: glow ? this.tex('g2', 'rgba16f', ...src.glowSize(256)) : null,
-        ...Object.fromEntries([0, 1, 2, 3].map((k) => ['uD' + k, masked ? this.tex('d' + k) : null])),
+      G.pass('MAIN', main, box, {
+        uPix: this.pix, uTab: tab, uFine: fine, uBaseL: guide.L, uBaseM: guide.M, uHaze: haze, uGlow1: g1, uGlow2: g2, uD0: D[0], uD1: D[1], uD2: D[2], uD3: D[3],
+        uLookA: i.look.lut ?? G.zero3d, uLookB: i.standard.lut ?? G.zero3d,
       }, {
-        ...this.lens(), uMasked: masked, uPre: cm(p.pre), uEv: p.exposure + base, uBaseEv: base, uTone: p.tone, uPres: p.pres, uCol: p.col, uAir: src.air, uGlow: p.glow, uHue: p.hue, uBw: p.bw, uCurve: p.curve, uHasFine: hasFine,
-        uLook: i.look.id === i.standard.id ? 1 : p.look, uLookNA: i.look.size, uLookNB: i.standard.size, uLookFlat: i.look.flat, uFlatBase: i.standard.flat,
+        ...this.lens(), uMasked: masked, uPre: columns(p.pre), uEv: p.exposure + base, uBaseEv: base, uTone: p.tone, uPres: p.pres, uCol: p.col, uAir: src.air, uGlow: p.glow, uHue: p.hue, uBw: p.bw, uCurve: p.curve, uHasFine: hasFine,
+        uLook: i.look.id === i.standard.id ? 1 : p.look, uLookNA: i.look.lut?.w ?? 2, uLookNB: i.standard.lut?.w ?? 2, uLookFlat: !i.look.lut, uFlatBase: !i.standard.lut,
         uGrade: p.grade, uGradeR: p.gradeR, uFade: p.fade, uVig: p.vig, uVigR: p.vigR, uOutMap: [f.x0 - ow / 2, f.y0 - oh / 2, 1 / hx, 1 / hy],
-      }, { target3d: three })
+      })
     }
-    this.gc()
+    for (const [k, v] of this.T) if (this.tick - v.used > 40) this.drop(k)
   }
-  /** set when a debug view needs the sharpening signal even at amount 0 */
-  wantFine = false
-  private d3: WebGLTexture | null = null
-  private dummy3d(): WebGLTexture { const g = this.gpu.gl; if (!this.d3) { this.d3 = g.createTexture()!; g.activeTexture(g.TEXTURE0); g.bindTexture(g.TEXTURE_3D, this.d3); g.texStorage3D(g.TEXTURE_3D, 1, g.RGBA16F, 2, 2, 2) } return this.d3 }
 
-  /** cached weight of one mask at view resolution */
-  weight(m: Mask, geoKey?: string): { t: Tex; key: string } {
-    const i = this.inp, key = i.masks.prepare(m) + (geoKey ?? this.keys.get('geo'))
-    let w = this.weights.get(m.id)
-    if (!w) {
-      if (this.weights.size >= 8) { const old = [...this.weights.entries()].sort((a, b) => a[1].used - b[1].used)[0]; this.gpu.free(old[1].t); this.weights.delete(old[0]) }
-      this.weights.set(m.id, (w = { t: this.gpu.tex(this.aw, this.ah, 'r16f'), key: '', used: 0 }))
-    }
-    w.used = this.tick
-    if (w.key !== key) { w.key = key; this.ran.push('mask'); i.masks.draw(m, w.t, i.frame.w, i.frame.h, this.geoTex, this.tex('tab', 'rgba32f', S.TAB_W, S.TAB_H, false), this.lens(), num(i.info.baselineEv)) }
-    return w
+  /** weight of one mask at view resolution. Up to eight are kept */
+  private weight(m: Mask, key: string): Tex {
+    const { masks, frame: f, info } = this.inp, name = 'w:' + m.id, kept = [...this.T.keys()].filter((k) => k.startsWith('w:'))
+    if (kept.length >= 8 && !kept.includes(name)) this.drop(kept[0])
+    const t = this.tex(name, 'r16f')
+    if (this.stale(t, key + this.geoTex.key)) masks.draw(m, t, [0, 0, f.w, f.h], this.geoTex, this.tab(), this.lens(), num(info.baselineEv))
+    return t
   }
 
   /** grain, gamut mapping, transfer curve, overlays */
   finish(o: FinalOptions): void {
-    const { frame: f, edit: e, info } = this.inp, gr = e.effects.grain, amt = clamp(num(gr.amount), 0, 100) / 100, onCanvas = o.canvasH !== undefined
-    const mask = o.overlay ? e.masks?.find((m) => m.id === o.overlay!.maskId) : undefined, w = mask?.components?.length ? this.weight(mask) : null
-    const vp: [number, number, number, number] = onCanvas ? [f.ox, o.canvasH! - f.oy - f.h, f.w, f.h] : [0, 0, f.w, f.h]
-    this.gpu.pass(this.gpu.prog('final', S.FINAL), o.out, vp, { uTex: this.main, uGrain: this.inp.grain, uMask: w?.t ?? null, uFine: this.fine, uPix: this.pix }, {
-      uOrg: [vp[0], vp[1]], uFlipH: onCanvas ? f.h : 0, uToOut: cm(WORK_TO_OUT[o.space]), uOutLuma: outLuma(o.space), uAdobe: o.space === 'adobe-rgb', uSoft: !this.inp.src.flat, uLevels: o.levels, uPos: [f.x0, f.y0], uS: f.s,
-      uGr: [amt * 0.105, clamp(num(gr.roughness, 50), 0, 100) / 100, 1 / (0.75 + 2.6 * (clamp(num(gr.size, 25), 0, 100) / 100) ** 1.2), amt > 0 ? 1 : 0],
-      uClip: [o.clip?.shadows ? 1 : 0, o.clip?.highlights ? 1 : 0], uOver: w && o.overlay && !o.overlay.solo ? [...o.overlay.color, o.overlay.opacity] : [0, 0, 0, 0], uInvert: !!mask?.invert,
-      uMode: w && o.overlay?.solo ? 1 : o.sharpenMask && this.fine ? 2 : o.spot != null ? 3 : 0, uSpot: clamp(num(o.spot ?? 0), 0, 1), uReg: [f.w, f.h], uPixelBase: 2 ** num(info.baselineEv),
+    const { frame: f, edit: e, info, src, grain, masks } = this.inp, gr = e.effects.grain, onCanvas = o.canvasH !== undefined, mask = e.masks?.find((m) => m.id === o.overlay && m.components?.length)
+    const box: Box = onCanvas ? [f.ox, o.canvasH! - f.oy - f.h, f.w, f.h] : [0, 0, f.w, f.h]
+    this.gpu.pass('FINAL', o.out, box, { uTex: this.main, uGrain: grain, uMask: mask ? this.weight(mask, masks.describe(mask)) : null, uFine: this.fine, uPix: this.pix }, {
+      uOrg: [box[0], box[1]], uFlipH: onCanvas ? f.h : 0, uToOut: columns(WORK_TO_OUT[o.space]), uOutLuma: outLuma(o.space), uAdobe: o.space === 'adobe-rgb', uSoft: !src.flat, uLevels: o.levels, uPos: [f.x0, f.y0], uS: f.s,
+      uGr: [pct(gr.amount, 0) * 0.105, pct(gr.roughness, 0, 100, 50), 1 / (0.75 + 2.6 * pct(gr.size, 0, 100, 25) ** 1.2), grain ? 1 : 0],
+      uClip: [o.clip?.shadows ? 1 : 0, o.clip?.highlights ? 1 : 0], uOver: !!mask, uInvert: !!mask?.invert,
+      uMode: o.sharpenMask && this.fine ? 1 : o.spot != null ? 2 : 0, uSpot: clamp(num(o.spot), 0, 1), uReg: [f.w, f.h], uPixelBase: 2 ** num(info.baselineEv),
     }, { scissor: o.scissor })
   }
-  private gc(): void {
-    for (const [k, v] of this.T) if (this.tick - v.used > 40) { this.gpu.free(v.t); this.T.delete(k); if (/^d\d$/.test(k)) this.keys.delete('deltas'); if (k === 'dn') this.keys.delete('noiseMap'); if (k === 'fine') this.keys.delete('fine'); if (k === 'nr') this.keys.delete('noise'); if (/^g\d$/.test(k)) this.keys.delete('glow') }
-    for (const [k, v] of this.weights) if (this.tick - v.used > 40) { this.gpu.free(v.t); this.weights.delete(k) }
-  }
+  /** `all` = false keeps the lookup tables, which don't depend on the view's size */
   release(all = true): void {
-    for (const [k, v] of this.T) if (all || k !== 'tab') { this.gpu.free(v.t); this.T.delete(k) }
-    for (const v of this.weights.values()) this.gpu.free(v.t)
-    this.weights.clear()
-    for (const k of [...this.keys.keys()]) if (all || !/Tab$|^t3$/.test(k)) this.keys.delete(k)
-    if (all && this.d3) { this.gpu.gl.deleteTexture(this.d3); this.d3 = null }
+    for (const k of [...this.T.keys()]) if (all || k !== 'tab') this.drop(k)
+    if (all) this.rows = []
   }
 }
