@@ -11,7 +11,7 @@ A private photo editor for RAW files, built around the Fujifilm X-T3. It runs on
    - **Linux**: `./start.sh`
 3. The first start downloads what Ephoto needs (about 150 MB) into its own folder. After that it starts in a second or two. You don't need to install Python yourself.
 
-Ephoto opens in its own window. Use **Chrome or Edge** for the best speed; it falls back to your default browser. Keep the small text window open while you work, and close it to quit.
+Ephoto opens in its own window. It uses Chrome or Edge when you have one of them, otherwise your default browser. Safari and Firefox work too. Keep the small text window open while you work, and close it to quit.
 
 ## Everyday use
 
