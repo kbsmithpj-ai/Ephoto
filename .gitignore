@@ -2,6 +2,7 @@ node_modules/
 __pycache__/
 *.pyc
 .venv/
+.tools/
 .pytest_cache/
 /samples/
 *.raf

@@ -1,0 +1,34 @@
+# Runs the files people double-click on real Mac, Windows and Linux machines.
+name: Start files
+on:
+  push:
+    paths: ['start.*', 'requirements.txt', 'server/ephoto/__main__.py', '.github/workflows/start-files.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  start:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, cmd: ./start.command }
+          - { os: windows-latest, cmd: cmd //c start.bat }
+          - { os: ubuntu-latest, cmd: ./start.sh }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults: { run: { shell: bash } }
+    env: { EPHOTO_HOME: '${{ github.workspace }}/../ephoto-test-home', TERM: xterm }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start, wait for the server, check the core libraries
+        run: |
+          ${{ matrix.cmd }} --no-browser < /dev/null > run.log 2>&1 &
+          for i in $(seq 1 300); do curl -fs http://127.0.0.1:8720/api/ping && ok=1 && break; sleep 2; done
+          cat run.log
+          [ -n "$ok" ] || { cat .venv/install.log | tail -50; exit 1; }
+          curl -fs http://127.0.0.1:8720/api/config
+          curl -fs http://127.0.0.1:8720/ | grep -q Ephoto
+          curl -fs "http://127.0.0.1:8720/api/fs?path=" | head -c 400
+          PY=.venv/bin/python; [ -x "$PY" ] || PY=.venv/Scripts/python.exe
+          "$PY" -c "import rawpy, cv2, onnxruntime, numpy; print(rawpy.libraw_version, cv2.__version__, onnxruntime.__version__, numpy.__version__)"

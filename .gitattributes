@@ -1,0 +1,5 @@
+*.bat -text
+*.sh text eol=lf
+*.command text eol=lf
+server/ephoto/static/** -text linguist-generated
+*.onnx binary
