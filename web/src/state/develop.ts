@@ -65,7 +65,7 @@ export const useDevelop = create<DevelopState>((set, get) => {
     if (!photoId || !info) return // `edit` only belongs to photoId once info has arrived
     dirty.set(photoId, edit)
     clearTimeout(timer)
-    timer = setTimeout(() => void get().flush(), 500)
+    timer = setTimeout(() => void get().flush(), 120) // short: this only runs on release, and saving is cheap
   }
   const push = (label: string) => {
     const { history, index, edit, info } = get()
@@ -153,5 +153,17 @@ export const useDevelop = create<DevelopState>((set, get) => {
     set(p) { set(p) },
   }
 })
+if (typeof window !== 'undefined') {
+  // closing the window right after a change must not lose it
+  const lastSave = () => {
+    for (const [id, edit] of [...dirty]) if (api.putEditOnExit(id, isDefault(edit) ? null : edit)) dirty.delete(id)
+    return dirty.size === 0
+  }
+  window.addEventListener('beforeunload', (e) => {
+    if (!lastSave()) { void useDevelop.getState().flush(); e.preventDefault() } // big edit (long brush strokes): hold the window while it saves
+  })
+  window.addEventListener('pagehide', lastSave) // Safari can skip beforeunload
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') void useDevelop.getState().flush() })
+}
 /** AI masks fetched this session, keyed photoId/aiMaskKey */
 export const aiMaskCache = new Map<string, AiMask>()

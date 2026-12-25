@@ -1,7 +1,7 @@
 import type { MenuItem } from '../ui/kit'
 import { useLibrary } from '../state/library'
 import { useDevelop } from '../state/develop'
-import { openBatch, openCopySettings, openExport, openRecipeFromPhoto, openRemove, openSync } from '../shell/dialogs'
+import { openBatch, openCopySettings, openExport, openLocate, openRecipeFromPhoto, openRemove, openSync } from '../shell/dialogs'
 import { applyPresetTo, copySettings, nPhotos, pasteToSelection, resetEdits, runRecipeJob, useStyles } from '../batch/run'
 import { SECTIONS } from '../types/edits'
 import type { Preset } from '../types/models'
@@ -49,6 +49,7 @@ export function photoMenu(id: string): MenuItem[] {
     'sep',
     { label: 'Make a virtual copy', keys: `${mod}'`, onSelect: () => void act.virtualCopy(ids) },
     { label: `Export ${many ? nPhotos(ids.length) : ''}…`.replace(' …', '…'), keys: `${mod}⇧E`, onSelect: () => openExport(ids) },
+    ...(first.missing ? [{ label: 'Find original file…', onSelect: () => openLocate(id) }] : []),
     { label: /Mac/.test(navigator.platform) ? 'Show in Finder' : 'Show in folder', disabled: first.missing, onSelect: () => act.reveal(id) },
     { label: many ? `Remove ${ids.length} photos…` : 'Remove photo…', keys: del, danger: true, onSelect: () => openRemove(ids) },
   ]

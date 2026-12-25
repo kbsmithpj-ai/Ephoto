@@ -109,6 +109,8 @@ def _count(path: str, exts: tuple[frozenset[str], frozenset[str]], budget: dict,
     n = len(pair_up(names, *exts)[0])
     if depth < 3:
         for d in dirs:
+            if names and os.path.basename(d) == "Exports":  # the import skips Ephoto's own output too
+                continue
             n += _count(d, exts, budget, depth + 1)
     return n
 

@@ -67,6 +67,13 @@ export const api = {
   /** null = never edited */
   getEdit: (id: string) => get<{ edit: EditParams | null }>(`/photos/${id}/edit`),
   putEdit: (id: string, edit: EditParams | null) => send<Photo>('PUT', `/photos/${id}/edit`, { edit }),
+  /** last-moment save while the window closes: the browser finishes it after the page is gone. False when it is too big for that (64 KB) */
+  putEditOnExit: (id: string, edit: EditParams | null): boolean => {
+    const body = JSON.stringify({ edit })
+    if (new Blob([body]).size > 60_000) return false
+    void fetch(`/api/photos/${id}/edit`, { method: 'PUT', keepalive: true, headers: { 'Content-Type': 'application/json' }, body }).catch(() => {})
+    return true
+  },
   getEdits: (ids: string[]) => send<Record<string, EditParams | null>>('POST', '/edits/get', { ids }),
   putEdits: (edits: Record<string, EditParams | null>) => send<Photo[]>('POST', '/edits/put', { edits }),
   snapshots: (id: string) => get<Snapshot[]>(`/photos/${id}/snapshots`),

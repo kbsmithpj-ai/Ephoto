@@ -8,6 +8,7 @@ import { DropToImport } from './shell/DropToImport'
 import { ExportDialog } from './shell/ExportDialog'
 import { ImportDialog } from './shell/ImportDialog'
 import { RemoveDialog } from './shell/RemoveDialog'
+import { LocateDialog } from './develop/LocateDialog'
 import { Offline, ServerStopped } from './shell/Offline'
 import { startSession, useSession } from './shell/session'
 import { SettingsDialog } from './shell/SettingsDialog'
@@ -43,6 +44,7 @@ function Dialogs() {
     case 'export': return <ExportDialog ids={d.ids} onClose={closeDialog} />
     case 'import': return <ImportDialog onClose={closeDialog} />
     case 'remove': return <RemoveDialog ids={d.ids} onClose={closeDialog} />
+    case 'locate': { const p = useLibrary.getState().photos.get(d.id); return p ? <LocateDialog photo={p} onClose={closeDialog} /> : null }
     case 'settings': return <SettingsDialog onClose={closeDialog} />
     case 'shortcuts': return <ShortcutsDialog onClose={closeDialog} />
     default: return null

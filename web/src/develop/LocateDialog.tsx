@@ -7,6 +7,7 @@ import type { FsListing, Photo } from '../types/models'
 import { Button, Dialog, IconButton, TextField } from '../ui/kit'
 import { toast } from '../ui/toast'
 import { dev } from './actions'
+import './develop.css'
 
 /** Point a moved photo at its new place. Browses folders on this computer. */
 export function LocateDialog({ photo, onClose }: { photo: Photo; onClose(): void }) {
@@ -24,7 +25,7 @@ export function LocateDialog({ photo, onClose }: { photo: Photo; onClose(): void
     try {
       const p = await api.locate(photo.id, path.trim())
       useLibrary.getState().upsert([p])
-      useDevelop.setState({ photoId: null }); void dev().open(p.id)
+      if (dev().photoId === p.id) { useDevelop.setState({ photoId: null }); void dev().open(p.id) }
       toast.success(`Found ${p.fileName}`); onClose()
     } catch (e) { setError((e as Error).message); setBusy(false) }
   }

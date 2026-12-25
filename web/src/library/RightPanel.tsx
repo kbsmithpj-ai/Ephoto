@@ -73,7 +73,7 @@ export function RightPanel() {
         {row('Type', sh((x) => x.ext.toUpperCase()))}
         {row('Folder', sh((x) => x.folder) === 'Mixed' ? 'Mixed' : baseName(p.folder), p.folder)}
       </dl>
-      {!many && p.missing && <p className="hint warn">The original isn’t where Ephoto last saw it. Reconnect the drive it was on, or right-click and choose Remove photo.</p>}
+      {!many && p.missing && <p className="hint warn">The original isn’t where Ephoto last saw it. Reconnect the drive it was on, or right-click the photo and choose Find original file.</p>}
     </Section>
     <Section id="lib.meta" title="Title and keywords">
       <div className="stack"><MetaText label="Title" field="title" ps={ps} /><MetaText label="Caption" field="caption" ps={ps} multiline /><Keywords ps={ps} />

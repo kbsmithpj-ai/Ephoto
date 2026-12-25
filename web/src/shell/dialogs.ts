@@ -11,6 +11,7 @@ export type DialogState =
   | { kind: 'shortcuts' }
   | { kind: 'settings' }
   | { kind: 'remove'; ids: string[] }
+  | { kind: 'locate'; id: string }
 
 export const useDialogs = create<{ open: DialogState | null }>(() => ({ open: null }))
 export const openDialog = (open: DialogState) => useDialogs.setState({ open })
@@ -39,5 +40,7 @@ export function openExport(ids?: string[]) { const t = pick(ids, 'export'); if (
 export function openImport() { openDialog({ kind: 'import' }) }
 export function openShortcuts() { openDialog({ kind: 'shortcuts' }) }
 export function openSettings() { openDialog({ kind: 'settings' }) }
+/** Point a moved or renamed original at its new place. */
+export function openLocate(id: string) { openDialog({ kind: 'locate', id }) }
 /** Confirm, then remove from the catalog (optionally moving originals to the OS trash). */
 export function openRemove(ids?: string[]) { const t = pick(ids, 'remove'); if (t) openDialog({ kind: 'remove', ids: t }) }

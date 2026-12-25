@@ -10,3 +10,6 @@ __pycache__/
 *.log
 web/test-results/
 .DS_Store
+e2e-out/
+e2e-deps/
+web/e2e/node_modules
