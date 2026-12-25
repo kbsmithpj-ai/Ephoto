@@ -23,7 +23,7 @@ wait_for "the first start" 400 up
 say "first start, with setup: $SECONDS s"
 mkdir -p "$pics" && cp samples/*.RAF "$pics/"
 shasum "$pics"/* > before.txt
-curl -fsS -X POST "$site/api/import" -H 'content-type: application/json' -H "origin: $site" -d "{\"paths\":[\"$pics\"],\"mode\":\"add\"}"
+curl -fsS -o /dev/null -X POST "$site/api/import" -H 'content-type: application/json' -H "origin: $site" -d "{\"paths\":[\"$pics\"],\"mode\":\"add\"}"
 wait_for "both photos in the library" 60 seen
 sleep 2
 key 'key code 124' # right arrow: the first photo
@@ -32,8 +32,8 @@ sleep 10
 screencapture -x develop.png || true
 key 'keystroke "v"' # black and white
 wait_for "the edit to be saved" 10 mono 1
-wait_for "the app's own window to draw the edited photo" 30 drawn
-say "opened, edited and drew a RAF in the app's own window"
+if [ "$(uname -m)" = arm64 ]; then wait_for "the app's own window to draw the edited photo" 30 drawn; say "drew the edited RAF in the app's own window"
+else say "drawing not checked: GitHub's Intel Macs have no graphics chip"; fi
 screencapture -x mono.png || true
 osascript -e 'tell application "Ephoto" to activate' -e 'tell application "System Events" to keystroke "v"' -e 'tell application "Ephoto" to quit'
 wait_for "Ephoto and its server to stop" 20 down

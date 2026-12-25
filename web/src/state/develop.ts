@@ -168,6 +168,7 @@ export const useDevelop = create<DevelopState>((set, get) => {
   }
 })
 if (typeof window !== 'undefined') {
+  Object.assign(window, { ephotoSave: () => useDevelop.getState().flush() }) // Ephoto.app waits for this before it quits
   // closing the window right after a change must not lose it
   const lastSave = () => {
     for (const [id, s] of sending) if (!dirty.has(id)) void api.putEditOnExit(id, isDefault(s.edit) ? null : s.edit) // the window may take the running save with it
