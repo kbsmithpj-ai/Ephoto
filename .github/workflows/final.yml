@@ -8,7 +8,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-        with: { ref: 769c53db0f244250f62129ae8b7aa9f3f07899fb, fetch-depth: 0 }
+        with: { ref: a20ee57448a7ca8e63be1e2bdc08e53649a035f2, fetch-depth: 0 }
       - run: mac/build.sh
       - uses: actions/cache/restore@v4
         with: { path: samples, key: raf-xt3-1, enableCrossOsArchive: true }
