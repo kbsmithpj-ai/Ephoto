@@ -14,7 +14,7 @@ import sys
 import threading
 import unicodedata
 import uuid
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
@@ -101,29 +101,15 @@ def _cells(vals: dict) -> dict[str, Any]:
     return {_COL.get(k, k): orjson.dumps(v).decode() if k == "keywords" else v for k, v in vals.items()}
 
 
-def _are_words(v: Any) -> bool:
-    return isinstance(v, list) and all(isinstance(k, str) for k in v)
-
-
 # what the client may change: (is this value fine?, what to say if not)
 _EDITABLE: dict[str, tuple[Callable[[Any], bool], str]] = {
     "rating": (lambda v: type(v) is int and 0 <= v <= 5, "A rating must be a whole number from 0 to 5."),
     "flag": (lambda v: v in (None, "pick", "reject"), "A flag must be pick, reject or none."),
     "label": (lambda v: v in (None, "red", "yellow", "green", "blue", "purple"), "That color label doesn’t exist."),
     **{k: (lambda v: isinstance(v, str), f"The {k} must be text.") for k in ("title", "caption", "copyright")},
-    **{k: (_are_words, "Keywords must be a list of words.") for k in ("keywords", "addKeywords", "removeKeywords")},
+    **{k: (lambda v: isinstance(v, list) and all(isinstance(w, str) for w in v), "Keywords must be a list of words.")
+       for k in ("keywords", "addKeywords", "removeKeywords")},
 }
-
-
-def validate_meta(s: dict) -> dict:
-    """Checks a metadata change from the client; returns it cleaned."""
-    for k, v in s.items():
-        if k not in _EDITABLE:
-            raise UserError(f"“{k}” can’t be changed.")
-        fine, complaint = _EDITABLE[k]
-        if not fine(v):
-            raise UserError(complaint)
-    return {k: [w.strip() for w in v if w.strip()] if isinstance(v, list) else v for k, v in s.items()}
 
 
 class Catalog:
@@ -134,9 +120,7 @@ class Catalog:
         self._db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None, timeout=15)
         self._db.row_factory = sqlite3.Row
         try:
-            self._db.execute("PRAGMA journal_mode=WAL")
-            self._db.execute("PRAGMA synchronous=NORMAL")
-            self._db.execute("PRAGMA foreign_keys=ON")
+            self._db.executescript("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON")
             if self._db.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":
                 raise sqlite3.DatabaseError("quick_check failed")
             self._migrate()
@@ -160,14 +144,10 @@ class Catalog:
         if have > len(MIGRATIONS):
             self._db.close()
             raise UserError("This catalog was made by a newer version of Ephoto. Update Ephoto to open it.", 500)
-        if have and have < len(MIGRATIONS):
+        if 0 < have < len(MIGRATIONS):
             self.backup(tag=f"before-v{len(MIGRATIONS)}")
         for v in range(have, len(MIGRATIONS)):
-            with self._tx():
-                for stmt in MIGRATIONS[v].split(";"):
-                    if stmt.strip():
-                        self._db.execute(stmt)
-                self._db.execute(f"PRAGMA user_version={v + 1}")
+            self._db.executescript(f"BEGIN IMMEDIATE; {MIGRATIONS[v]}; PRAGMA user_version={v + 1}; COMMIT")
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
@@ -193,6 +173,10 @@ class Catalog:
     def _run(self, sql: str, *args: Any) -> None:
         with self._tx() as db:
             db.execute(sql, args)
+
+    def _known(self, ids: Iterable[str]) -> list[str]:
+        """Those that are in the library, each once."""
+        return [i for i in dict.fromkeys(ids) if i in self._photos]
 
     def _remember(self, row: sqlite3.Row) -> None:
         i = row["id"]
@@ -234,29 +218,22 @@ class Catalog:
 
     def close(self) -> None:
         with self._lock:
-            with suppress(sqlite3.Error):
-                self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            self._db.close()
+            self._db.close()  # SQLite folds the write-ahead log into the catalog by itself
 
     def backup(self, tag: str | None = None) -> Path | None:
         """Writes today's backup if there is none yet. Keeps the newest KEEP_BACKUPS daily files."""
         self.backup_dir.mkdir(parents=True, exist_ok=True)
-        dest = self.backup_dir / f"catalog-{tag or dt.date.today().isoformat()}.db"
+        dest = self.backup_dir / f"catalog-{tag or dt.date.today()}.db"
         if dest.exists():
             return None
         tmp = dest.with_suffix(".part")
         tmp.unlink(missing_ok=True)
-        src = sqlite3.connect(self.path, timeout=15)  # own connection: the app keeps working meanwhile
-        out = sqlite3.connect(tmp)
-        try:
+        # own connection: the app keeps working meanwhile
+        with closing(sqlite3.connect(self.path, timeout=15)) as src, closing(sqlite3.connect(tmp)) as out:
             src.backup(out)
             out.execute("PRAGMA journal_mode=DELETE")
-        finally:
-            out.close()
-            src.close()
         os.replace(tmp, dest)
-        daily = sorted(f for f in self.backup_dir.glob("catalog-*.db") if re.fullmatch(r"catalog-\d{4}-\d\d-\d\d\.db", f.name))
-        for old in daily[:-KEEP_BACKUPS]:
+        for old in sorted(self.backup_dir.glob("catalog-[0-9]???-??-??.db"))[:-KEEP_BACKUPS]:
             old.unlink(missing_ok=True)
         return dest
 
@@ -302,8 +279,8 @@ class Catalog:
         return content_key(p["path"], v["size"], v["mtime_ns"])
 
     # ---- photos: write
-    def _insert(self, rec: dict, priv: dict) -> dict:
-        row = _cells({**rec, **priv})
+    def _insert(self, rec: dict) -> dict:
+        row = _cells(rec)
         self._db.execute(f"INSERT INTO photos({','.join(row)}) VALUES({','.join('?' * len(row))})", list(row.values()))
         return self._reload([rec["id"]])[0]
 
@@ -314,20 +291,25 @@ class Catalog:
             for rec, priv in recs:
                 key = path_key(rec["path"])
                 if key not in self._by_path:
-                    full = {"id": new_id(), **path_fields(rec["path"]), "isRaw": False, "importedAt": now_iso(), "importId": "",
-                            "aspect": _aspect(rec["width"], rec["height"]), **rec}
-                    added.append(self._insert(full, {**priv, "path_key": key}))
+                    added.append(self._insert({"id": new_id(), **path_fields(rec["path"]), "isRaw": False, "importedAt": now_iso(), "importId": "",
+                                               "aspect": _aspect(rec["width"], rec["height"]), **rec, **priv, "path_key": key}))
         return added
 
     def patch_photos(self, ids: list[str], change: dict) -> list[dict]:
-        change = validate_meta(change)
+        """Applies a metadata change from the client."""
+        for k, v in change.items():
+            if k not in _EDITABLE:
+                raise UserError(f"“{k}” can’t be changed.")
+            fine, complaint = _EDITABLE[k]
+            if not fine(v):
+                raise UserError(complaint)
+        change = {k: [w.strip() for w in v if w.strip()] if isinstance(v, list) else v for k, v in change.items()}
         add, remove = change.pop("addKeywords", []), change.pop("removeKeywords", [])
         with self._tx():
             out = []
-            for i in dict.fromkeys(ids):
-                if i in self._photos:
-                    words = [*change.get("keywords", self._photos[i]["keywords"]), *add]
-                    out.append(self.update(i, **{**change, "keywords": [k for k in dict.fromkeys(words) if k not in remove]}))
+            for i in self._known(ids):
+                words = [*change.get("keywords", self._photos[i]["keywords"]), *add]
+                out.append(self.update(i, **{**change, "keywords": [k for k in dict.fromkeys(words) if k not in remove]}))
             return out
 
     def update(self, i: str, **vals: Any) -> dict:
@@ -364,7 +346,7 @@ class Catalog:
         """Forgets photos. If a master goes but its copies stay, the oldest copy takes its place.
         Returns (removed ids, records that changed as a result)."""
         with self._tx() as db:
-            gone, changed = [i for i in dict.fromkeys(ids) if i in self._photos], []
+            gone, changed = self._known(ids), []
             for i in gone:
                 heirs = [p["id"] for p in self.copies(i) if p["id"] not in gone]
                 db.execute("DELETE FROM photos WHERE id=?", (i,))
@@ -377,16 +359,15 @@ class Catalog:
             src = self.photo(i)
             master = src["masterId"] or i
             used = [int(m[1]) for p in self.copies(master) if (m := re.fullmatch(r"Copy (\d+)", p["copyName"] or ""))]
-            rec = {**src, "id": new_id(), "masterId": master, "copyName": f"Copy {max(used, default=0) + 1}", "thumbRev": 1}
-            copy = self._insert(rec, self._priv[i])
-            db.execute("INSERT INTO edits SELECT ?, edit, ? FROM edits WHERE photo_id=?", (rec["id"], now_iso(), i))
+            copy = self._insert({**src, **self._priv[i], "id": new_id(), "masterId": master, "copyName": f"Copy {max(used, default=0) + 1}", "thumbRev": 1})
+            db.execute("INSERT INTO edits SELECT ?, edit, ? FROM edits WHERE photo_id=?", (copy["id"], now_iso(), i))
             return copy
 
     # ---- edits. The JSON text is passed through untouched.
     def edits_json(self, ids: list[str]) -> bytes:
         """{"id": edit|null, ...} without parsing any edit."""
         with self._lock:
-            return b"{" + b",".join(orjson.dumps(i) + b":" + self.edit_json(i) for i in dict.fromkeys(ids) if i in self._photos) + b"}"
+            return b"{" + b",".join(orjson.dumps(i) + b":" + self.edit_json(i) for i in self._known(ids)) + b"}"
 
     def edit_json(self, i: str) -> bytes:
         self.photo(i)
@@ -395,7 +376,7 @@ class Catalog:
 
     def put_edits(self, edits: dict[str, dict | None]) -> list[dict]:
         with self._tx() as db:
-            now, ids = now_iso(), [i for i in edits if i in self._photos]
+            now, ids = now_iso(), self._known(edits)
             for i in ids:
                 e, p = edits[i], self._photos[i]
                 if e is None:
@@ -416,7 +397,7 @@ class Catalog:
     def add_snapshot(self, i: str, name: str, edit: dict) -> dict:
         self.photo(i)
         snap = {"id": new_id(), "photoId": i, "name": name.strip() or "Snapshot", "createdAt": now_iso(), "edit": edit}
-        self._run("INSERT INTO snapshots(id,photo_id,name,created_at,edit) VALUES(?,?,?,?,?)",
+        self._run("INSERT INTO snapshots VALUES(?,?,?,?,?)",
                   snap["id"], i, snap["name"], snap["createdAt"], orjson.dumps(edit).decode())
         return snap
 
@@ -455,7 +436,7 @@ class Catalog:
 
     def _add_to(self, cid: str, ids: list[str]) -> None:
         self._db.executemany("INSERT OR IGNORE INTO collection_photos(collection_id,photo_id) VALUES(?,?)",
-                             [(cid, i) for i in ids if i in self._photos])
+                             [(cid, i) for i in self._known(ids)])
 
     def collection_photos(self, cid: str, add: list[str], remove: list[str]) -> dict:
         with self._tx() as db:
@@ -488,9 +469,6 @@ class Catalog:
     def add_lut(self, i: str, name: str, size: int) -> dict:
         self._run("INSERT INTO luts VALUES(?,?,?,?)", i, name, size, now_iso())
         return {"id": i, "name": name, "size": size}
-
-    def delete_lut(self, i: str) -> None:
-        self._run("DELETE FROM luts WHERE id=?", i)
 
     # ---- settings
     def settings(self) -> dict:

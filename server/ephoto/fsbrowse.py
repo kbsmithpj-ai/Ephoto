@@ -18,6 +18,7 @@ from .backends import Backends
 from .jobs import UserError
 
 MAC, WIN = sys.platform == "darwin", sys.platform == "win32"
+QUIET: dict[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}  # for programs we start
 # folders that are really single documents or apps
 _BUNDLES = (".app", ".photoslibrary", ".photolibrary", ".aplibrary", ".lrdata", ".lrlibrary", ".cocatalog", ".cocatalogdb", ".bundle", ".framework")
 _SKIP_DIRS = {"$recycle.bin", "system volume information", "lost+found", "node_modules", "__macosx", "@eadir"}
@@ -34,14 +35,7 @@ def is_hidden(name: str) -> bool:
     return name.startswith((".", "~$"))
 
 
-def is_browsable_dir(name: str) -> bool:
-    low = name.lower()
-    return not is_hidden(name) and low not in _SKIP_DIRS and not low.endswith(_BUNDLES)
-
-
 def _win_hidden(e: os.DirEntry) -> bool:
-    if not WIN:
-        return False
     try:
         return bool(e.stat(follow_symlinks=False).st_file_attributes & 0x6)  # hidden | system
     except OSError:
@@ -55,7 +49,8 @@ def read_folder(folder: str, follow_links: bool = False, limit: int | None = Non
         for e in islice(it, limit):
             with suppress(OSError):
                 if e.is_dir(follow_symlinks=follow_links):
-                    if is_browsable_dir(e.name):
+                    low = e.name.lower()
+                    if not is_hidden(low) and low not in _SKIP_DIRS and not low.endswith(_BUNDLES):
                         dirs.append(e)
                 elif e.is_file():
                     files.append(e.name)
@@ -85,7 +80,7 @@ def friendly_os_error(e: OSError, path: str) -> UserError:
     if isinstance(e, PermissionError):
         hint = " Allow it in System Settings > Privacy & Security > Files and Folders, then try again." if MAC else ""
         return UserError(f"Ephoto isn’t allowed to open “{name}”.{hint}", 403)
-    return UserError(f"“{name}” can’t be read: {e.strerror or e}.", 400)
+    return UserError(f"“{name}” can’t be read: {e.strerror or e}.")
 
 
 def _is_private(folder: str) -> bool:
@@ -114,15 +109,12 @@ def listing(path: str, backends: Backends) -> dict:
     photoCount of the listing itself is the photos directly inside."""
     path = os.path.abspath(os.path.expanduser(path or "~"))
     raw = backends.raw
-    try:
-        dirs, names = read_folder(path, follow_links=True)
-    except OSError as e:
-        raise friendly_os_error(e, path) from e
+    dirs, names = read_folder(path, follow_links=True)
     natural = lambda s: [int(t) if t.isdecimal() else t.casefold() for t in re.split(r"(\d+)", s)]  # noqa: E731
     photos = sorted(pair_up(names, raw)[0], key=natural)
     end = time.monotonic() + COUNT_SECONDS
     entries = [{"name": d.name, "path": d.path, "isDir": True, "photoCount": _count(d.path, raw, {"left": COUNT_ENTRIES, "end": end})}
-               for d in sorted(dirs, key=lambda d: natural(d.name)) if not _win_hidden(d)]
+               for d in sorted(dirs, key=lambda d: natural(d.name)) if not (WIN and _win_hidden(d))]
     entries += [{"name": n, "path": os.path.join(path, n), "isDir": False, "photoCount": 1} for n in photos[:MAX_FILES]]
     parent = os.path.dirname(path)
     return {"path": path, "parent": parent if parent != path else None, "entries": entries, "places": places(),
@@ -137,7 +129,7 @@ _USER_DIRS = {"Pictures": ("33E28130-4E1E-4676-835A-98395C3BC3BB", "PICTURES"), 
 
 def _known_folder(guid: str) -> str | None:
     """Windows can keep Pictures or Desktop elsewhere (OneDrive); ask it."""
-    try:
+    with suppress(Exception):
         from ctypes import wintypes
         import uuid
         buf = ctypes.c_wchar_p()
@@ -146,8 +138,6 @@ def _known_folder(guid: str) -> str | None:
             path = buf.value
             ctypes.windll.ole32.CoTaskMemFree(buf)
             return path
-    except Exception:
-        pass
     return None
 
 
@@ -187,10 +177,8 @@ def _volumes() -> list[tuple[str, str]]:
     user, vols = os.environ.get("USER", ""), []
     for base in ("/media", "/run/media"):
         for p in _subdirs(base):
-            if os.path.basename(p) == user or not os.path.ismount(p) and _subdirs(p):
-                vols += _subdirs(p)
-            else:
-                vols.append(p)
+            holds_drives = os.path.basename(p) == user or not os.path.ismount(p) and _subdirs(p)
+            vols += _subdirs(p) if holds_drives else [p]
     vols += [p for p in _subdirs("/mnt") if os.path.ismount(p)]
     return [(os.path.basename(p), p) for p in vols]
 
@@ -201,11 +189,8 @@ def places() -> list[dict]:
         path = _user_dir(name)
         if os.path.isdir(path) and path != out[0]["path"]:
             out.append({"name": name, "path": path, "kind": name.lower()})
-    cams, vols = [], []
-    for name, p in _volumes():
-        camera = os.path.isdir(os.path.join(p, "DCIM"))
-        (cams if camera else vols).append({"name": name, "path": p, "kind": "camera" if camera else "volume"})
-    return cams + out + vols
+    out += [{"name": name, "path": p, "kind": "camera" if os.path.isdir(os.path.join(p, "DCIM")) else "volume"} for name, p in _volumes()]
+    return sorted(out, key=lambda p: (p["kind"] != "camera", p["kind"] == "volume"))  # cameras first, drives last
 
 
 # ---- desktop
@@ -215,10 +200,9 @@ def reveal(path: str) -> None:
         raise friendly_os_error(FileNotFoundError(), path)
     path = os.path.abspath(path)
     isdir = os.path.isdir(path)
-    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     try:
         if MAC:
-            subprocess.Popen(["open", path] if isdir else ["open", "-R", path], **quiet)
+            subprocess.Popen(["open", path] if isdir else ["open", "-R", path], **QUIET)
         elif WIN:
             # explorer needs its own quoting, which list2cmdline would break; a path can't contain a double quote
             subprocess.Popen(f'explorer "{path}"' if isdir else f'explorer /select,"{path}"')
@@ -227,18 +211,15 @@ def reveal(path: str) -> None:
                 uri = Path(path).as_uri().replace("'", "%27")
                 r = subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.FileManager1", "--object-path",
                                     "/org/freedesktop/FileManager1", "--method", "org.freedesktop.FileManager1.ShowItems", f"['{uri}']", ""],
-                                   timeout=5, **quiet)
+                                   timeout=5, **QUIET)
                 if r.returncode == 0:
                     return
-            subprocess.Popen(["xdg-open", path if isdir else os.path.dirname(path)], start_new_session=True, **quiet)
+            subprocess.Popen(["xdg-open", path if isdir else os.path.dirname(path)], start_new_session=True, **QUIET)
     except (OSError, subprocess.SubprocessError) as e:
         raise UserError(f"The file manager couldn’t be opened. The file is at {path}", 501) from e
 
 
 def trash(path: str) -> None:
     """Moves a file to the operating system's trash. Never deletes outright."""
-    try:
-        from send2trash import send2trash
-    except ImportError as e:
-        raise UserError("Files can’t be moved to the trash because a part of Ephoto is missing. Start Ephoto with its start file to repair it.", 500) from e
+    from send2trash import send2trash
     send2trash(path)

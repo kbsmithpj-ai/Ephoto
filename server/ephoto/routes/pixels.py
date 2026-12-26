@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from starlette.responses import Response
 
 from ..jobs import UserError
-from .common import JSONBytes, Svc, container, parse_container, read_body, run
+from .common import OK, JSONBytes, Svc, container, parse_container, read_body, run
 
 router = APIRouter()
 Level = Literal["small", "preview", "full"]
@@ -80,9 +80,7 @@ async def mask(request: Request, s: Svc, photo_id: str, kind: Literal["subject",
 
 @router.get("/photos/{photo_id}/analyze")
 async def analyze(request: Request, s: Svc, photo_id: str) -> JSONBytes:
-    def work() -> dict:
-        return _retouch(s, photo_id, "analyze", "analyze", _info(s, photo_id))
-    return JSONBytes(await run(request, s.work_pool, work))
+    return JSONBytes(await run(request, s.work_pool, lambda: _retouch(s, photo_id, "analyze", "analyze", _info(s, photo_id))))
 
 
 @router.post("/prefetch")
@@ -91,7 +89,7 @@ def prefetch(s: Svc, ids: list[str] = Body(embed=True)) -> dict:
     paths = [known[i] for i in ids if i in known and os.path.exists(known[i])]
     if paths:
         s.backends.raw.prefetch(paths)
-    return {"ok": True}
+    return OK
 
 
 @router.post("/export/image")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import suppress
 from typing import Any
 
 from fastapi import APIRouter, Body, Request
@@ -9,14 +10,12 @@ from starlette.responses import Response
 
 from .. import fsbrowse
 from ..catalog import file_facts
-from ..fsbrowse import friendly_os_error
 from ..importer import is_other_photo, photo_record, plural, quick_hash, relink_siblings, some
 from ..jobs import UserError
 from ..thumbs import SIZES
-from .common import JSONBytes, Svc, read_body, run
+from .common import OK, JSONBytes, Svc, read_body, run
 
 router = APIRouter()
-OK = {"ok": True}
 MAX_THUMB = 20_000_000
 
 
@@ -36,24 +35,17 @@ def remove(s: Svc, ids: list[str] = Body(), deleteFiles: bool = Body(False)) -> 
     Removing a virtual copy never touches the original."""
     c = s.catalog
     known = {p["id"]: p for p in c.photos()}
-    ids = [i for i in dict.fromkeys(ids) if i in known]
-    failed: list[str] = []
-    if deleteFiles:
-        for i in [i for i in ids if not known[i]["masterId"]]:
+    ids, failed = [i for i in dict.fromkeys(ids) if i in known], []
+    for i in [i for i in ids if deleteFiles and not known[i]["masterId"]]:
+        with suppress(UserError):  # the file has gone, or its name now belongs to another photo, which must stay
+            path = s.source(i)["path"]
             try:
-                path = s.source(i)["path"]
-            except UserError:  # the file has gone, or its name now belongs to another photo, which must stay
-                path = None
-            try:
-                if path:
-                    fsbrowse.trash(path)
-            except UserError:
-                raise
+                fsbrowse.trash(path)
             except Exception as e:
                 failed.append(f"{known[i]['fileName']} ({getattr(e, 'strerror', None) or e})")
                 ids.remove(i)
-            else:
-                ids += [q["id"] for q in c.copies(i)]
+                continue
+        ids += [q["id"] for q in c.copies(i)]
     gone, changed = c.remove(ids)
     for i in gone:
         s.thumbs.drop_rendered(i)
@@ -92,7 +84,7 @@ def locate(s: Svc, photo_id: str, path: str = Body(embed=True)) -> JSONBytes:
             raise UserError(f"{os.path.basename(path)} isn’t a photo Ephoto can read.", 415)
         h = quick_hash(path, st.st_size)
     except OSError as e:
-        raise friendly_os_error(e, path) from e
+        raise fsbrowse.friendly_os_error(e, path) from e
     size: dict[str, Any] = {}
     if h != c.private(photo_id)["content_hash"]:
         if os.path.basename(path).lower() != p["fileName"].lower():
@@ -135,7 +127,6 @@ def _thumb(s: Svc, p: dict, size: int) -> bytes:
 
 @router.put("/photos/{photo_id}/thumb")
 async def put_thumb(request: Request, s: Svc, photo_id: str, aspect: float) -> JSONBytes:
-    s.catalog.photo(photo_id)
     if not 0.01 < aspect < 100:
         raise UserError("That thumbnail has an impossible shape.")
     data = bytes(await read_body(request, MAX_THUMB, "That thumbnail is too large."))

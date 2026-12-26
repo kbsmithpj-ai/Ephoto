@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 from ..catalog import new_id
 from ..jobs import UserError
-from .common import JSONBytes, Svc, run
+from .common import JSONBytes, Svc, body_chunks, run
 
 router = APIRouter()
 MAX_UPLOAD = 2_000_000_000
@@ -52,22 +52,17 @@ async def upload(request: Request, s: Svc, name: str, importId: str = "") -> JSO
     name = safe_name(name)
     if not s.backends.raw.is_supported(name):
         raise UserError(f"{name or 'That file'} isn’t a kind of photo Ephoto can read.", 415)
-    if int(request.headers.get("content-length") or 0) > MAX_UPLOAD:
-        raise UserError(f"{name} is too large.", 413)
     tmp = s.home / "Uploads" / f".{new_id()}.ephoto-part"
     try:
         with open(tmp, "wb") as f:
-            buf, total = bytearray(), 0
-            async for chunk in request.stream():
+            buf = bytearray()
+            async for chunk in body_chunks(request, MAX_UPLOAD, f"{name} is too large."):
                 buf += chunk
-                total += len(chunk)
-                if total > MAX_UPLOAD:
-                    raise UserError(f"{name} is too large.", 413)
                 if len(buf) >= 1 << 22:
                     await asyncio.to_thread(f.write, buf)
                     buf = bytearray()
             await asyncio.to_thread(f.write, buf)
-        if not total:
+        if not tmp.stat().st_size:
             raise UserError(f"{name} is empty.")
         return JSONBytes(await run(request, s.work_pool, s.importer.adopt_upload, tmp, name, re.sub(r"[^\w-]", "", importId)[:64]))
     finally:

@@ -1,6 +1,4 @@
 """Where retouching happens: brush shapes, pictures read through earlier patches, and finished patches."""
-from __future__ import annotations
-
 import copy
 
 import cv2
@@ -28,10 +26,10 @@ def clip(r, W, H):
 
 class Patch:
     """RGBA half floats at (x, y)."""
-    __slots__ = ("x", "y", "px")
+    __slots__ = ("x", "y", "px", "nbytes")
 
     def __init__(self, x, y, px):
-        self.x, self.y, self.px = int(x), int(y), px.astype(np.float16)
+        self.x, self.y, self.px, self.nbytes = int(x), int(y), px.astype(np.float16), px.size * 2
 
     @property
     def rect(self):
@@ -71,6 +69,15 @@ def _mirror(a, b, lo, hi):
     return np.where(j < n, j, 2 * n - 1 - j)
 
 
+def covered(shapes, rect, k, extra=0.0):
+    """Which k x k cells of `rect` any of these brushes touches, each made wider by `extra`."""
+    m = np.False_
+    for s in shapes:
+        if overlap(s.rect(), rect):
+            m = m | (s.dist(rect, k) < s.outer + extra)
+    return m
+
+
 class Shape:
     """Op geometry in compute-level pixels."""
 
@@ -79,7 +86,7 @@ class Shape:
         s = op["shape"]
         self.r = max(1.5, float(s["r"]) * L)
         pts = [[s["x"], s["y"]]] if s["type"] == "spot" else s["pts"] or [[0.5, 0.5]]
-        p = np.array(pts, np.float32) * np.array([W, H], np.float32) - 0.5
+        p = np.array(pts, np.float32) * np.float32([W, H]) - 0.5
         if len(p) > 2:
             p = cv2.approxPolyDP(p[:, None], max(0.35, 0.02 * self.r), False)[:, 0]
         f = float(np.clip(op.get("feather", 0.5), 0, 1))
@@ -111,14 +118,13 @@ class Shape:
         w, h = -(-(x1 - x0) // k), -(-(y1 - y0) // k)
         xs = (x0 + (np.arange(w, dtype=np.float32) + 0.5) * k - 0.5)[None]
         ys = (y0 + (np.arange(h, dtype=np.float32) + 0.5) * k - 0.5)[:, None]
-        if len(self.p) == 1:
+        if len(self.p) == 1:        # most brushes are spots: three times as fast as the general way
             return np.sqrt((xs - self.p[0, 0]) ** 2 + (ys - self.p[0, 1]) ** 2)
         if len(self.p) <= 12:
             best = np.full((h, w), np.inf, np.float32)
-            for a, b in zip(self.p[:-1], self.p[1:]):
+            for a, b in zip(self.p, self.p[1:]):
                 d = b - a
-                q = float(d @ d)
-                t = np.clip(((xs - a[0]) * d[0] + (ys - a[1]) * d[1]) / q, 0, 1) if q > 0 else np.float32(0)
+                t = np.clip(((xs - a[0]) * d[0] + (ys - a[1]) * d[1]) / (float(d @ d) or 1), 0, 1)
                 best = np.minimum(best, (xs - a[0] - t * d[0]) ** 2 + (ys - a[1] - t * d[1]) ** 2)
             return np.sqrt(best)
         m = np.full((h, w), 255, np.uint8)
@@ -127,19 +133,14 @@ class Shape:
         return cv2.distanceTransform(m, cv2.DIST_L2, 5) * k
 
 
-def _mix(T, R, a):
-    """Blend in log space; low frequencies linearly, grain with constant power so no smooth halo."""
-    lt, lr = blur(T, 1.6), blur(R, 1.6)
-    a = a[..., None]
-    n = np.sqrt(a * a + (1 - a) ** 2)
-    return lt + (lr - lt) * a + ((T - lt) * (1 - a) + (R - lr) * a) / n
-
-
 def finish(rect, T, R, d, shape, opacity):
     """Bake the feathered composite of log images; alpha is only support (soft at the rim) times opacity."""
-    a = 1 - smoothstep(shape.inner, shape.outer, d)
+    a = 1 - smoothstep(shape.inner, shape.outer, d)[..., None]
+    # Blend in log space; low frequencies linearly, grain with constant power so no smooth halo.
+    lt, lr = blur(T, 1.6), blur(R, 1.6)
+    mix = lt + (lr - lt) * a + ((T - lt) * (1 - a) + (R - lr) * a) / np.sqrt(a * a + (1 - a) ** 2)
     # The rim equals the original already; a short alpha ramp hides decode differences between levels.
-    return tiles(rect, dec(_mix(T, R, a)), smoothstep(0, 0.12, a) * opacity)
+    return tiles(rect, dec(mix), smoothstep(0, 0.12, a[..., 0]) * opacity)
 
 
 def tiles(rect, rgb, al):

@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import APIRouter, Body
 from pydantic import BaseModel
 
-from .common import JSONBytes, Svc
+from .common import OK, JSONBytes, Svc
 
 router = APIRouter()
 
@@ -23,7 +23,7 @@ def get_edit(s: Svc, photo_id: str) -> JSONBytes:
 def _save(s: Svc, edits: dict[str, dict | None]) -> list[dict]:
     photos = s.catalog.put_edits(edits)
     for p in photos:
-        if edits[p["id"]] is None:
+        if not p["edited"]:
             s.thumbs.drop_rendered(p["id"])
     return photos
 
@@ -57,4 +57,4 @@ def add_snapshot(s: Svc, photo_id: str, name: str = Body(), edit: dict[str, Any]
 @router.delete("/photos/{photo_id}/snapshots/{snapshot_id}")
 def delete_snapshot(s: Svc, photo_id: str, snapshot_id: str) -> dict:
     s.catalog.delete_snapshot(photo_id, snapshot_id)
-    return {"ok": True}
+    return OK

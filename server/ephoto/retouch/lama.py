@@ -2,8 +2,6 @@
 
 The net only says what should be there at low resolution (horizons, edges, tones); the fill still
 copies real photo texture, so grain and detail match at 100 %."""
-from __future__ import annotations
-
 import threading
 
 import cv2
@@ -37,10 +35,8 @@ def structure(I, hole):
     x = np.clip((fit(smooth_over(I, hole, known.astype(np.float32))) - lo) / (hi - lo), 0, 1)[..., ::-1]
     x = cv2.copyMakeBorder(x, 0, N - nh, 0, N - nw, cv2.BORDER_REFLECT)
     m = cv2.copyMakeBorder(dilate(fit(hole.astype(np.float32)) > 0.05, 3).astype(np.float32), 0, N - nh, 0, N - nw, cv2.BORDER_CONSTANT)
-    names = {i.name for i in s.get_inputs()}
     with _lock:
-        y = s.run(None, {("image" if "image" in names else s.get_inputs()[0].name): x.transpose(2, 0, 1)[None].astype(np.float32),
-                         ("mask" if "mask" in names else s.get_inputs()[1].name): m[None, None]})[0][0]
+        y = s.run(None, {"image": x.transpose(2, 0, 1)[None].astype(np.float32), "mask": m[None, None]})[0][0]
     y = y.transpose(1, 2, 0)[:nh, :nw, ::-1].astype(np.float32) / 255 * (hi - lo) + lo
     y = cv2.resize(y, (w, h), interpolation=cv2.INTER_AREA if k > 1 else cv2.INTER_CUBIC)
     return np.where(hole[..., None], y, I).astype(np.float32)

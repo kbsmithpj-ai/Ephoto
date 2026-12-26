@@ -14,13 +14,14 @@ import threading
 import time
 import urllib.request
 import webbrowser
+from contextlib import suppress
 from pathlib import Path
 from typing import IO, Any
 
 from . import __version__
+from .fsbrowse import MAC, QUIET, WIN
 
 HOST = "127.0.0.1"
-MAC, WIN = sys.platform == "darwin", sys.platform == "win32"
 
 
 def say(text: str = "") -> None:
@@ -65,10 +66,7 @@ def bind(port: int) -> socket.socket:
     for p in [*range(port, min(port + 50, 65536)), 0]:
         # naming TCP matters: asyncio only turns off send delays (40 ms per answer) for sockets that say so
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
-        if WIN:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)  # type: ignore[attr-defined]
-        else:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE if WIN else socket.SO_REUSEADDR, 1)  # type: ignore[attr-defined]
         try:
             s.bind((HOST, p))
             return s
@@ -98,21 +96,14 @@ def app_browser() -> str | None:
 def open_window(url: str) -> None:
     exe = app_browser()
     if exe:
-        kw: dict[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-        if WIN:
-            kw["creationflags"] = 0x00000208  # detached, own process group: closing the console leaves the browser alone
-        else:
-            kw["start_new_session"] = True
-        try:
-            subprocess.Popen([exe, f"--app={url}", "--window-size=1500,950"], **kw)
+        # detached, own process group: closing the console leaves the browser alone
+        apart: dict[str, Any] = {"creationflags": 0x00000208} if WIN else {"start_new_session": True}
+        with suppress(OSError):
+            subprocess.Popen([exe, f"--app={url}", "--window-size=1500,950"], **apart, **QUIET)
             return
-        except OSError:
-            pass
-    try:
+    with suppress(webbrowser.Error):
         if webbrowser.open(url):
             return
-    except webbrowser.Error:
-        pass
     say(f"  Open this address in your browser: {url}")
 
 

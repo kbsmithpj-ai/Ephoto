@@ -13,11 +13,10 @@ from starlette.responses import StreamingResponse
 
 from .. import __version__, fsbrowse
 from ..jobs import UserError
-from .common import JSONBytes, Svc
+from .common import OK, JSONBytes, Svc
 
 router = APIRouter()
 HEARTBEAT = 15.0
-OK = {"ok": True}
 PLATFORM = {"darwin": "macos", "win32": "windows"}.get(sys.platform, "linux")
 
 
@@ -113,13 +112,16 @@ async def events(s: Svc) -> StreamingResponse:
 # ---- optional models: only ever downloaded when the person asks
 @router.get("/models")
 def models() -> JSONBytes:
-    from ..retouch import modelstore
-    return JSONBytes(modelstore.model_status())
+    return JSONBytes(_store().model_status())
+
+
+def _store() -> Any:
+    from ..retouch import modelstore  # brings in OpenCV, so not before it is needed
+    return modelstore
 
 
 def _addon(name: str) -> dict:
-    from ..retouch import modelstore
-    for m in modelstore.model_status():
+    for m in _store().model_status():
         if m["name"] == name:
             return m
     raise UserError("Ephoto doesn’t know that add-on.", 404)
@@ -127,7 +129,6 @@ def _addon(name: str) -> dict:
 
 @router.post("/models/{name}/download")
 def download_model(s: Svc, name: str) -> JSONBytes:
-    from ..retouch import modelstore
     m = _addon(name)
 
     def work(job: Any) -> None:
@@ -135,7 +136,7 @@ def download_model(s: Svc, name: str) -> JSONBytes:
             job.update(done=done, total=total)
             return not job.cancelled
         try:
-            modelstore.download_model(name, progress)
+            _store().download_model(name, progress)
         except (RuntimeError, ValueError) as e:
             job.check()
             raise UserError(str(e)) from e
@@ -146,7 +147,6 @@ def download_model(s: Svc, name: str) -> JSONBytes:
 
 @router.delete("/models/{name}")
 def remove_model(name: str) -> dict:
-    from ..retouch import modelstore
     _addon(name)
-    modelstore.remove_model(name)
+    _store().remove_model(name)
     return OK

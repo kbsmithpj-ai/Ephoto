@@ -15,11 +15,10 @@ import threading
 import unicodedata
 import zlib
 from collections import OrderedDict
-from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from fractions import Fraction
-from functools import lru_cache
+from functools import lru_cache, reduce
 from itertools import accumulate, count
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -44,10 +43,9 @@ def icc_profile(space: str) -> bytes:
         "display-p3": ("Display P3", color.P3_TO_XYZ, None),
         "adobe-rgb": ("Compatible with Adobe RGB (1998)", color.ADOBE_TO_XYZ, 563 / 256),
     }[space]
-    d50 = (0.9642, 1.0, 0.8249)
-    chad = color.bradford(color.D65, d50)
+    chad = color.bradford(color.D65, color.D50)
     prim = chad @ mat
-    prim[:, 2] += np.array(d50) - prim.sum(axis=1)  # columns add up to the white point exactly
+    prim[:, 2] += np.array(color.D50) - prim.sum(axis=1)  # columns add up to the white point exactly
     s15 = lambda v: struct.pack(">i", int(round(float(v) * 65536)))
     xyz = lambda v: b"XYZ \0\0\0\0" + b"".join(s15(x) for x in v)
 
@@ -57,7 +55,7 @@ def icc_profile(space: str) -> bytes:
 
     para = lambda kind, v: b"para\0\0\0\0" + struct.pack(">HH", kind, 0) + b"".join(s15(x) for x in v)
     trc = para(0, [gamma]) if gamma else para(3, [2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045])
-    tags = [(b"desc", text(name)), (b"cprt", text("Public domain")), (b"wtpt", xyz(d50)),
+    tags = [(b"desc", text(name)), (b"cprt", text("Public domain")), (b"wtpt", xyz(color.D50)),
             (b"chad", b"sf32\0\0\0\0" + b"".join(s15(x) for x in chad.ravel())),
             (b"rXYZ", xyz(prim[:, 0])), (b"gXYZ", xyz(prim[:, 1])), (b"bXYZ", xyz(prim[:, 2])),
             (b"rTRC", trc), (b"gTRC", trc), (b"bTRC", trc)]
@@ -69,7 +67,7 @@ def icc_profile(space: str) -> bytes:
             data += body + b"\0" * (-len(body) % 4)
         table += struct.pack(">4sII", sig, seen[body], len(body))
     head = struct.pack(">I4xI4s4s4s6H4s28x", at + len(data), 0x04200000, b"mntr", b"RGB ", b"XYZ ", 2026, 1, 1, 0, 0, 0, b"acsp")
-    head += b"".join(s15(v) for v in d50) + b"\0" * 48
+    head += b"".join(s15(v) for v in color.D50) + b"\0" * 48
     return head + struct.pack(">I", len(tags)) + table + data
 
 
@@ -135,10 +133,8 @@ _FROM_CATALOG = {
 }
 
 
-def _exif_parts(path: str, photo: dict, settings: dict, w: int, h: int) -> tuple[dict, dict, dict] | None:
+def _exif_parts(path: str, photo: dict, settings: dict, w: int, h: int) -> tuple[dict, dict, dict]:
     mode = settings.get("metadata", "all")
-    if mode == "none":
-        return None
     src0, exif, gps = _source_exif(path)
     ifd0 = {t: src0[t] for t in (_IFD0_KEEP if mode == "all" else (0x013B,)) if t in src0 and src0[t][2] != b"\0"}
     if mode == "all":
@@ -194,22 +190,18 @@ def _put_tree(ifd0: dict, exif: dict, gps: dict, at: int) -> bytes:
     return _put_ifd(ifd0, at) + body
 
 
-def _exif_block(parts: tuple[dict, dict, dict] | None) -> bytes:
+def _exif_block(parts: tuple[dict, dict, dict]) -> bytes:
     """Stand-alone TIFF block for JPEG, PNG and WebP."""
-    return b"II*\0\x08\0\0\0" + _put_tree(*parts, 8) if parts else b""
+    return b"II*\0\x08\0\0\0" + _put_tree(*parts, 8) if any(parts) else b""
 
 
 def _xmp(photo: dict, settings: dict) -> bytes:
-    mode = settings.get("metadata", "all")
-    if mode == "none":
-        return b""
-
     def alt(tag: str, key: str) -> str:
         s = photo.get(key)
         return f'<dc:{tag}><rdf:Alt><rdf:li xml:lang="x-default">{escape(s)}</rdf:li></rdf:Alt></dc:{tag}>' if s else ""
     body = alt("rights", "copyright")
     rating = ""
-    if mode == "all":
+    if settings.get("metadata", "all") == "all":
         body += alt("title", "title") + alt("description", "caption")
         keywords = "".join(f"<rdf:li>{escape(k)}</rdf:li>" for k in photo.get("keywords") or [] if k)
         if keywords:
@@ -256,8 +248,8 @@ def _watermark(px: np.ndarray, wm: dict) -> np.ndarray:
     tw, th = int(r - l) + 1, int(b - t) + 1
     pos = wm.get("position", "br")
     pad = max(2, size // 3)
-    x = ((w - tw) // 2 if pos == "center" else margin if pos.endswith("l") else w - margin - tw) - pad
-    y = ((h - th) // 2 if pos == "center" else margin if pos.startswith("t") else h - margin - th) - pad
+    place = lambda room, at_start: (room // 2 if pos == "center" else margin if at_start else room - margin) - pad
+    x, y = place(w - tw, pos.endswith("l")), place(h - th, pos.startswith("t"))
     tile = Image.new("L", (tw + 2 * pad, th + 2 * pad))
     ImageDraw.Draw(tile).multiline_text((pad - l, pad - t), text, font=font, fill=255)
     a = np.asarray(tile, np.float32) / 255
@@ -302,9 +294,7 @@ def _png(px, icc, exif, xmp) -> bytes:
         z = zlib.compressobj(3 if bits == 8 else 1, zlib.DEFLATED, -15)
         return raw, z.compress(raw) + z.flush(zlib.Z_FINISH if y + _ROWS >= h else zlib.Z_FULL_FLUSH)
     parts = _strips(strip, h)
-    check = 1
-    for raw, _ in parts:
-        check = zlib.adler32(raw, check)
+    check = reduce(lambda total, part: zlib.adler32(part[0], total), parts, 1)
     chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(d, zlib.crc32(t)))
     return b"".join([
         b"\x89PNG\r\n\x1a\n", chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, bits, 2, 0, 0, 0)),
@@ -322,7 +312,7 @@ def _tiff(px, icc, parts, xmp) -> bytes:
     h, w = px.shape[:2]
     bits = px.dtype.itemsize * 8
     strips = _strips(lambda y: zlib.compress(np.diff(px[y:y + _ROWS], axis=1, prepend=px.dtype.type(0)).tobytes(), 1), h)
-    ifd0, exif, gps = parts or ({}, {}, {})
+    ifd0, exif, gps = parts
     *offs, at = accumulate((len(s) + len(s) % 2 for s in strips), initial=8)
     if at > 0xF0000000:
         raise UserError("That picture is too large for a TIFF file. Choose a smaller size.")
@@ -339,7 +329,9 @@ def _tiff(px, icc, parts, xmp) -> bytes:
 def _encode(px: np.ndarray, fmt: str, src_path: str, photo: dict, settings: dict) -> bytes:
     h, w = px.shape[:2]
     icc = icc_profile(settings.get("colorSpace", "srgb"))
-    parts, xmp = _exif_parts(src_path, photo, settings, w, h), _xmp(photo, settings)
+    parts, xmp = ({}, {}, {}), b""
+    if settings.get("metadata") != "none":
+        parts, xmp = _exif_parts(src_path, photo, settings, w, h), _xmp(photo, settings)
     if fmt == "tiff":
         return _tiff(px, icc, parts, xmp)
     exif = _exif_block(parts)
@@ -391,7 +383,7 @@ def _protected(target: Path, src_path: str) -> bool:
 def _create(p: Path) -> bool:
     """Makes an empty file; False when the name is taken. Exclusive creation keeps parallel exports apart."""
     try:
-        os.close(os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+        p.touch(exist_ok=False)
     except FileExistsError:
         return False
     except PermissionError:
@@ -399,13 +391,6 @@ def _create(p: Path) -> bool:
             raise
         return False
     return True
-
-
-def _names(folder: Path, stem: str, ext: str) -> Iterator[Path]:
-    """name, name-2, name-3…"""
-    yield folder / f"{stem}.{ext}"
-    for i in count(2):
-        yield folder / f"{stem}-{i}.{ext}"
 
 
 _runs: "OrderedDict[str, set[str]]" = OrderedDict()
@@ -420,7 +405,8 @@ def _claim(run: str, folder: Path, stem: str, ext: str, create: bool = False) ->
             _runs.move_to_end(run)
         while len(_runs) > 16:
             _runs.popitem(last=False)
-        for p in _names(folder, stem, ext):
+        for i in count(1):
+            p = folder / (f"{stem}-{i}.{ext}" if i > 1 else f"{stem}.{ext}")
             # Mac disks treat upper and lower case, and the two ways to write é, as the same name
             key = unicodedata.normalize("NFC", os.path.abspath(p)).casefold()
             if key not in used and (not create or _create(p)):

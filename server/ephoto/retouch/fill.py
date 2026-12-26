@@ -5,26 +5,22 @@ patches one by one, each *offset* is tested for the whole hole at once with a bo
 coarse solution is a map of a few coherent offsets, so the full-resolution result is copied
 photo texture (real grain), with tone solved separately by a gradient-domain solve.
 """
-from __future__ import annotations
-
 import cv2
 import numpy as np
 
 from . import lama
-from ._img import bbox, blur, dilate, enc, neighbours, relax, shrink, smooth_over, soften
-from .canvas import Canvas, clip, finish, grow, overlap
+from ._img import LRU, bbox, blur, dilate, enc, neighbours, relax, shrink, smooth_over, soften, vertex, weighted
+from .canvas import Canvas, clip, covered, finish, grow
 
 P = 3                 # patch half width at every synthesis scale
 WORK_AREA = 11000     # unknown pixels at the finest synthesis scale
-_BOX = (2 * P + 1, 2 * P + 1)
+_plans = LRU(64 << 20)      # coarse solutions shared between levels
 _NEAR = np.array([(dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1)])
 
 
 def _chunks(shape):
     """Long thin strokes are filled piece by piece along the path."""
     p = shape.p
-    if len(p) < 2:
-        return [p]
     seg = np.hypot(*np.diff(p, axis=0).T)
     total = float(seg.sum())
     want = max(18 * shape.r, 800.0)
@@ -33,7 +29,7 @@ def _chunks(shape):
     n = int(np.ceil(total / want))
     cum = np.concatenate([[0], np.cumsum(seg)])
     at = np.linspace(0, total, n + 1)
-    q = np.stack([np.interp(at, cum, p[:, 0]), np.interp(at, cum, p[:, 1])], 1)
+    q = np.stack([np.interp(at, cum, v) for v in p.T], 1)
     return [np.vstack([q[i], p[(cum > at[i]) & (cum < at[i + 1])], q[i + 1]]).astype(np.float32) for i in range(n)]
 
 
@@ -53,42 +49,35 @@ def window(shape, W, H):
     return (*a[:, :2].min(0).tolist(), *a[:, 2:].max(0).tolist())
 
 
-def do_fill(canvas, shape, others, seed, opacity, plans, plan_key):
+def do_fill(canvas, shape, others, plan_key):
     pieces = _pieces(shape, canvas.W, canvas.H)
     out = []
     for i, (path, box, win) in enumerate(pieces):     # each piece continues what the last one made
-        if box[2] - box[0] < 2 or box[3] - box[1] < 2:
+        if min(box[2] - box[0], box[3] - box[1]) < 2:
             continue
-        cv, s = Canvas(canvas.base, canvas.patches + out), shape.along(path)
         rest = shape.along(np.vstack([p for p, _, _ in pieces[i + 1:]])) if i + 1 < len(pieces) else None
-        got = _solve(cv, s, rest, [o for o in others if overlap(o.rect(), win)], box, win, seed, plans, f"{plan_key}:{i}")
-        if got:
-            rect, R, T = got
-            out += finish(rect, T, R, s.dist(rect), s, 1.0)
-    if opacity < 1:
+        out += _solve(Canvas(canvas.base, canvas.patches + out), shape.along(path), rest, others, box, win, f"{plan_key}:{i}")
+    if shape.opacity < 1:
         for p in out:
-            p.px[..., 3] = p.px[..., 3].astype(np.float32) * opacity
+            p.px[..., 3] *= np.float32(shape.opacity)
     return out
 
 
 def _read_cells(canvas, r, k):
     """Window averaged to k x k cells; sparse sampling when cells are large."""
-    if k == 1:
-        return enc(canvas.read(r))
     if k >= 4 and not canvas.patches:
         x = np.asarray(canvas.base[r[1]:r[3]:2, r[0]:r[2]:2], np.float32)
         return shrink(enc(x), k // 2)
     return shrink(enc(canvas.read(r)), k)
 
 
-def _solve(canvas, shape, rest, others, box, win, seed, plans, pk):
-    """Returns (rect, filled log image, original log image) at compute resolution."""
+def _solve(canvas, shape, rest, others, box, win, pk):
+    """The patches for one piece, still at full opacity."""
     r0 = shape.outer
     c = max(1, int(r0 / 12))
     area = float((shape.dist(box, c) < r0).sum()) * c ** 2
-    bw, bh = box[2] - box[0], box[3] - box[1]
     k = 1
-    while area / k ** 2 > WORK_AREA or bw * bh / k ** 2 > 45000:
+    while area / k ** 2 > WORK_AREA or (box[2] - box[0]) * (box[3] - box[1]) / k ** 2 > 45000:
         k *= 2
     # align the window to the work grid
     nw, nh = (win[2] - win[0]) // k, (win[3] - win[1]) // k
@@ -96,23 +85,21 @@ def _solve(canvas, shape, rest, others, box, win, seed, plans, pk):
     I = _read_cells(canvas, win, k)
     hole = shape.dist(win, k) < r0 + 0.75 * k
     if not hole.any():      # only the corner of its box is on the photo
-        return None
-    bad = hole.copy()
+        return []
+    bad = hole | covered(others, win, k, 0.5 * k)
     if rest is not None:
         bad |= rest.dist(win, k) < r0 + 0.75 * k
-    for o in others:
-        bad |= o.dist(win, k) < o.outer + 0.5 * k
     if bad.all():
         bad = hole
     S = max(canvas.W, canvas.H)
     L = _Level(I, hole, bad)
-    plan = plans.get(pk)
+    plan = _plans.get(pk)
     if plan is None:
         guide = lama.structure(I, bad) if lama.wanted(shape.r, S) else None
-        lab, offs = _synth(I, hole, bad, seed, guide)
+        lab, offs = _synth(I, hole, bad, shape.seed, guide)
         full = np.full(hole.shape, -1, np.int16)
         full[L.y0:L.y1, L.x0:L.x1] = lab
-        plans.put(pk, (full, np.array(offs) * k / S, np.array(win) / S), full.nbytes + 4096)
+        _plans.put(pk, (full, offs * k / S, np.array(win) / S))
     else:
         # same solution at another decode level: resample the offset map, then settle
         full, offs, old = plan
@@ -124,13 +111,18 @@ def _solve(canvas, shape, rest, others, box, win, seed, plans, pk):
         lab = full[at(1, nh, full.shape[0])][:, at(0, nw, full.shape[1])].astype(np.int32)
         lab, offs = _settle(L, lab, np.round(offs * S / k).astype(int))
     G, fine = _tone(L, bad, lab, offs, k)
-    m = 3 * k
-    big = max(box[0] - m, win[0]), max(box[1] - m, win[1]), min(box[2] + m, win[2]), min(box[3] + m, win[3])
-    big = min(big[0], box[0]), min(big[1], box[1]), max(big[2], box[2]), max(big[3], box[3])
+    # a little more than the box where the window has it
+    near = np.array(grow(box, 3 * k))
+    big = *np.maximum(near, win)[:2].clip(None, box[:2]).tolist(), *np.minimum(near, win)[2:].clip(box[2:]).tolist()
     return _copy_full(canvas, shape, big, win, k, L, lab, fine, G)
 
 
 # ---------------------------------------------------------------- synthesis
+
+def _sum(a):
+    """Sum over the patch around every cell."""
+    return cv2.boxFilter(a, -1, (2 * P + 1, 2 * P + 1), normalize=False, borderType=cv2.BORDER_CONSTANT)
+
 
 class _Level:
     """One scale: padded features so that any shifted crop can be sliced without bounds checks."""
@@ -145,7 +137,7 @@ class _Level:
         self.ch = hole[self.y0:self.y1, self.x0:self.x1]
         self.act = dilate(self.ch, 2 * P + 1)       # centres whose patch touches the hole
         for n, enough in ((2 * P + 1, 30), (3, 1), (1, 0)):
-            ok = cv2.erode((~bad).astype(np.uint8), np.ones((n, n), np.uint8), borderType=cv2.BORDER_CONSTANT, borderValue=0)
+            ok = cv2.erode((~bad).astype(np.uint8), np.ones((n, n), np.uint8), borderValue=0)
             if ok.sum() >= enough:
                 break
         self.ok = cv2.copyMakeBorder(ok, *[pad] * 4, cv2.BORDER_CONSTANT) > 0
@@ -155,8 +147,7 @@ class _Level:
 
     def trust(self, conf):
         """Set how much each cell of the current estimate counts."""
-        self.conf = conf
-        self.confn = cv2.boxFilter(conf, -1, _BOX, normalize=False, borderType=cv2.BORDER_CONSTANT)
+        self.conf, self.confn = conf, _sum(conf)
 
     def crop(self, A, o=(0, 0)):
         y, x = self.y0 + self.pad + o[1], self.x0 + self.pad + o[0]
@@ -172,8 +163,7 @@ class _Level:
         d = cv2.subtract(FV[0], self.crop(self.Fp, o))
         e = cv2.transform(cv2.multiply(d, d), np.ones((1, 4), np.float32))
         d5 = cv2.subtract(FV[1], self.crop(self.Fp5, o))
-        e = cv2.multiply(e + d5 * d5, self.conf)
-        return cv2.boxFilter(e, -1, _BOX, normalize=False, borderType=cv2.BORDER_CONSTANT) / self.confn
+        return _sum(cv2.multiply(e + d5 * d5, self.conf)) / self.confn
 
     def vote(self, lab, offs, best=None):
         """Weighted average of all overlapping patches, by box-filtering each offset's support: the picture and its two slopes."""
@@ -186,7 +176,7 @@ class _Level:
             m = (lab == i) & self.act
             y0, y1, x0, x1 = bbox(m)
             sl = np.s_[max(0, y0 - P):y1 + P, max(0, x0 - P):x1 + P]
-            w = cv2.boxFilter(m[sl] * wmap[sl], -1, _BOX, normalize=False, borderType=cv2.BORDER_CONSTANT)
+            w = _sum(m[sl] * wmap[sl])
             o = offs[i]
             src = self.crop(self.Ip, o)[sl]
             num[sl] += w[..., None] * src
@@ -196,13 +186,13 @@ class _Level:
         n = np.maximum(den, 1e-12)[..., None]
         return np.where((self.ch & (den > 0))[..., None], num / n, self.crop(self.Ip)), gx / n, gy / n
 
-    def search(self, V, cands, lab=None, offs=(), coh=0.0):
+    def search(self, V, cands, lab, offs, coh):
         """Best candidate offset for every patch; ties and near-ties favour coherent regions of `lab`.
         Returns labels, the offsets they stand for (most used first) and the costs."""
         FV = self.features(V)
         raw, best = np.full((2, *self.ch.shape), 1e9, np.float32)
         out = np.full(self.ch.shape, -1, np.int32)
-        prev = {tuple(o): i for i, o in enumerate(np.array(offs).tolist())}
+        prev = {tuple(o): i for i, o in enumerate(offs.tolist())}
         kept = []
         for o in cands[((cands >= self.lo) & (cands <= self.hi)).all(1)].tolist():
             ok = self.crop(self.ok, o)
@@ -224,20 +214,18 @@ class _Level:
         return _fill_labels(remap[out]), np.array(kept, int).reshape(-1, 2)[ids], raw
 
 
-def _pyramid(I, hole, bad):
-    lv = [(I, hole, bad)]
+def _pyramid(I, hole, bad, guide):
+    lv = [(I, hole, bad, guide)]
     while True:
-        I, hole, bad = lv[-1]
+        I, hole, bad, guide = lv[-1]
         th = 2 * float(cv2.distanceTransform(cv2.copyMakeBorder(hole.astype(np.uint8), 1, 1, 1, 1, cv2.BORDER_CONSTANT), cv2.DIST_L2, 3).max())
         if th < 7 or min(hole.shape) < 34 or len(lv) >= 7:
             return lv
         up = lambda m: shrink(m.astype(np.float32), 2) > 0.25
         # average only trustworthy pixels so the removed object cannot leak into coarse sources
         g = (~bad).astype(np.float32)
-        gw = shrink(g, 2)
-        J = shrink(I * g[..., None], 2) / np.maximum(gw, 1e-6)[..., None]
-        J = np.where(gw[..., None] > 0, J, shrink(I, 2))
-        lv.append((J.astype(np.float32), up(hole), up(bad)))
+        J = np.where(shrink(g, 2)[..., None] > 0, weighted(I, g, 1e-6, shrink, 2), shrink(I, 2))
+        lv.append((J, up(hole), up(bad), None if guide is None else shrink(guide, 2)))
 
 
 def _around(offs):
@@ -246,13 +234,11 @@ def _around(offs):
 
 def _synth(I, hole, bad, seed, guide):
     rng = np.random.default_rng(1000 + seed)
-    lv = _pyramid(I, hole, bad)
-    gd = [guide]
-    for _ in lv[1:]:
-        gd.append(None if guide is None else shrink(gd[-1], 2))
+    lv = _pyramid(I, hole, bad, guide)
     lab = coarse = None
+    offs = np.zeros((0, 2), int)
     for li in range(len(lv) - 1, -1, -1):
-        J, hh, bb = lv[li]
+        J, hh, bb, guide = lv[li]
         if not hh.any():
             continue
         L = _Level(J, hh, bb)
@@ -262,7 +248,7 @@ def _synth(I, hole, bad, seed, guide):
             w0 = (~bb).astype(np.float32)
             if w0.sum() < 1:
                 w0 = (~hh).astype(np.float32) + 1e-3
-            V = (smooth_over(J, hh, w0) if guide is None else np.where(hh[..., None], gd[li], J))[L.y0:L.y1, L.x0:L.x1]
+            V = (smooth_over(J, hh, w0) if guide is None else np.where(hh[..., None], guide, J))[L.y0:L.y1, L.x0:L.x1]
             pool = np.stack(np.meshgrid(np.arange(x0 - w, W - L.x0 - P), np.arange(y0 - h, H - L.y0 - P)), -1).reshape(-1, 2)
         else:
             # carry the solution one octave up
@@ -287,8 +273,8 @@ def _synth(I, hole, bad, seed, guide):
             if guide is not None:  # look for photo texture that follows the suggested structure
                 L.trust(np.maximum(L.conf, 0.35))
                 g = 0.75 if li > 1 else 0.5
-                V = np.where(L.ch[..., None], (1 - g) * V + g * gd[li][L.y0:L.y1, L.x0:L.x1], V).astype(np.float32)
-            found = L.search(V, cands, lab, () if lab is None else offs, 0.35 if li else 0.5)
+                V = np.where(L.ch[..., None], (1 - g) * V + g * guide[L.y0:L.y1, L.x0:L.x1], V).astype(np.float32)
+            found = L.search(V, cands, lab, offs, 0.35 if li else 0.5)
             if not len(found[1]):
                 break
             lab, offs, best = found
@@ -330,12 +316,10 @@ def _tone(L, bad, l, offs, k):
     lap = neighbours(V) - 4 * V
     gx[:, -1] = 0           # nothing flows through the frame's own edge
     gy[-1] = 0
-    div = gx.copy()
-    div[:, 1:] -= gx[:, :-1]
-    div += gy
+    div = np.diff(gx, axis=1, prepend=np.float32(0)) + gy
     div[1:] -= gy[:-1]
     known = (~bad[L.y0:L.y1, L.x0:L.x1]).astype(np.float32)
-    D = blur((seen - ext) * known[..., None], 1.0) / np.maximum(blur(known, 1.0), 1e-3)[..., None]
+    D = weighted(seen - ext, known, 1e-3, blur, 1.0)
     # a leftover of the removed object at the rim is not a tone difference: do not let it bleed in
     known = known / (1 + np.abs(D).max(-1) ** 2 / 0.9 ** 2) ** 3
     rhs = np.where(hole, div - lap, 0)
@@ -352,26 +336,17 @@ def _tone(L, bad, l, offs, k):
         if k > 1 and m.sum() >= 6:
             f = lambda x, y: float(L.cost(FV, (x, y))[m].mean()) if L.lo[0] <= x <= L.hi[0] and L.lo[1] <= y <= L.hi[1] else np.inf
             c = f(x, y)
-            dx, dy = _vertex(f(x - 1, y), c, f(x + 1, y)), _vertex(f(x, y - 1), c, f(x, y + 1))
-        fine.append((int(round((x + dx) * k)), int(round((y + dy) * k))))
+            dx, dy = vertex(f(x - 1, y), c, f(x + 1, y)), vertex(f(x, y - 1), c, f(x, y + 1))
+        fine.append((round((x + dx) * k), round((y + dy) * k)))
     return G, fine
-
-
-def _vertex(a, b, c):
-    if not (np.isfinite(a) and np.isfinite(c)) or b > min(a, c):
-        return 0.0
-    d = a - 2 * b + c
-    return float(np.clip(0.5 * (a - c) / d, -0.5, 0.5)) if d > 1e-9 else 0.0
 
 
 def _poisson(D, known, rhs, keep=0.0005):
     """lap E = rhs in the hole, E close to D where known (and weakly to 0). Cascadic multigrid."""
     h, w = known.shape
     if min(h, w) > 10:
-        kk = shrink(known, 2)
-        Dc = shrink(D * known[..., None], 2) / np.maximum(kk, 1e-6)[..., None]
-        u = _poisson(Dc, kk, shrink(rhs, 2) * 4, min(keep * 4, 0.3))
-        u, it = cv2.resize(u, (u.shape[1] * 2, u.shape[0] * 2))[:h, :w], 16
+        u = _poisson(weighted(D, known, 1e-6, shrink, 2), shrink(known, 2), shrink(rhs, 2) * 4, min(keep * 4, 0.3))
+        u, it = cv2.resize(u, None, fx=2, fy=2)[:h, :w], 16
     else:
         u, it = np.zeros_like(D), 50
     lw = 0.8 * known[..., None]
@@ -393,9 +368,8 @@ def _copy_full(canvas, shape, box, win, k, L, l, fine, G):
         return cv2.warpAffine(a, M, (s[1].stop - s[1].start, s[0].stop - s[0].start), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
 
     if k == 1:
-        xs = np.clip(np.arange(w) + int(round(ax)), 0, l.shape[1] - 1)
-        ys = np.clip(np.arange(h) + int(round(ay)), 0, l.shape[0] - 1)
-        full = l[ys][:, xs]
+        xs, ys = np.arange(w) + round(ax), np.arange(h) + round(ay)
+        full = l[ys.clip(0, l.shape[0] - 1)][:, xs.clip(0, l.shape[1] - 1)]
     else:
         best = np.full((h, w), -1.0, np.float32)
         full = np.zeros((h, w), np.int32)
@@ -412,7 +386,8 @@ def _copy_full(canvas, shape, box, win, k, L, l, fine, G):
             m = q > best[s]
             best[s][m] = q[m]
             full[s][m] = i
-    need = shape.dist(box) < shape.outer + 2.5 * k  # a little past the rim so tone meets it exactly
+    d = shape.dist(box)
+    need = d < shape.outer + 2.5 * k  # a little past the rim so tone meets it exactly
     R = T.copy()
     for i in np.unique(full[need]):
         m = (full == i) & need
@@ -425,7 +400,7 @@ def _copy_full(canvas, shape, box, win, k, L, l, fine, G):
         cell = max(k, 2)
         mf = m.astype(np.float32)
         soft = lambda a: blur(cv2.copyMakeBorder(shrink(a, cell), 3, 3, 3, 3, cv2.BORDER_CONSTANT), 1.1)[3:-3, 3:-3]
-        e = soft((enlarge(G, s) - src) * mf[..., None]) / np.maximum(soft(mf), 1e-4)[..., None]
-        e = cv2.resize(e, (e.shape[1] * cell, e.shape[0] * cell))[:y1 - y0, :x1 - x0]
+        e = weighted(enlarge(G, s) - src, mf, 1e-4, soft)
+        e = cv2.resize(e, None, fx=cell, fy=cell)[:y1 - y0, :x1 - x0]
         R[s][m] = src[m] + e[m]
-    return box, R, T
+    return finish(box, T, R, d, shape, 1.0)

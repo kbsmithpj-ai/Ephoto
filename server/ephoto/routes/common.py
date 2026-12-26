@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import functools
 import struct
 from concurrent.futures import Executor
 from typing import Annotated, Any, AsyncIterator, Callable, Iterable, TypeVar
@@ -16,6 +15,7 @@ from ..services import Services
 
 T = TypeVar("T")
 CHUNK = 1 << 20
+OK = {"ok": True}
 MAGIC = b"EPH1"
 
 
@@ -30,15 +30,11 @@ def encode(x: Any) -> bytes:
     return orjson.dumps(x, option=orjson.OPT_SERIALIZE_NUMPY)
 
 
-class ClientGone(Exception):
-    pass
-
-
-async def run(request: Request, pool: Executor, fn: Callable[..., T], *args: Any, **kw: Any) -> T:
+async def run(request: Request, pool: Executor, fn: Callable[..., T], *args: Any) -> T:
     """Runs fn on a worker thread. If the browser gives up first, work still waiting in line is dropped,
     while work already running finishes, so its result reaches the cache and anyone else waiting for it."""
-    fut = pool.submit(functools.partial(fn, *args, **kw))
-    result = asyncio.ensure_future(asyncio.wrap_future(fut))
+    fut = pool.submit(fn, *args)
+    result = asyncio.wrap_future(fut)
 
     async def gone() -> None:
         while (await request.receive())["type"] != "http.disconnect":
@@ -46,11 +42,9 @@ async def run(request: Request, pool: Executor, fn: Callable[..., T], *args: Any
     watch = asyncio.ensure_future(gone())
     try:
         await asyncio.wait({result, watch}, return_when=asyncio.FIRST_COMPLETED)
-        if not result.done():
-            if fut.cancel():
-                raise ClientGone()
-            await asyncio.wait({result})
-        return result.result()
+        if not result.done() and fut.cancel():
+            raise UserError("The window went away.", 499)
+        return await result
     finally:
         watch.cancel()
 
@@ -78,20 +72,23 @@ def container(head: dict, arrays: Iterable[Any]) -> Response:
                              headers={"content-length": str(sum(map(len, parts))), "cache-control": "no-store"})
 
 
+async def body_chunks(request: Request, limit: int, too_big: str) -> AsyncIterator[bytes]:
+    """The request body as it arrives, refused as soon as it is known to be over the limit."""
+    size, claimed = 0, int(request.headers.get("content-length") or 0)
+    async for chunk in request.stream():
+        size += len(chunk)
+        if max(size, claimed) > limit:
+            raise UserError(too_big, 413)
+        yield chunk
+
+
 async def read_body(request: Request, limit: int, too_big: str) -> bytearray:
     """The whole request body in one buffer, sized up front so large pictures are copied once."""
-    n = int(request.headers.get("content-length") or 0)
-    if n > limit:
-        raise UserError(too_big, 413)
-    buf, at = bytearray(n), 0
-    async for chunk in request.stream():
-        end = at + len(chunk)
-        if end > limit:
-            raise UserError(too_big, 413)
-        if end > len(buf):
-            buf.extend(bytes(end - len(buf)))
-        buf[at:end] = chunk
-        at = end
+    buf, at = bytearray(), 0
+    async for chunk in body_chunks(request, limit, too_big):
+        buf = buf or bytearray(int(request.headers.get("content-length") or 0))
+        buf[at:at + len(chunk)] = chunk
+        at += len(chunk)
     del buf[at:]
     return buf
 

@@ -14,7 +14,9 @@ from concurrent.futures import Executor
 import numpy as np
 import rawpy
 
-HEADER = ">HBBBHHHHBH"  # signature, lossless, sensor type, bits, height, padded width, width, column width, columns, lines
+from .encode import _long, _put_ifd, _short
+
+HEADER = ">HBBBHHHHBH"  # 16 bytes: signature, lossless, sensor type, bits, height, padded width, width, column width, columns, lines
 TILE, MARGIN = 516, 18  # rows of a piece: LibRaw wants at least 512, and from 519 on starts a second row of tiles.
                         # The margin covers its border (8) and the reach of its filters. Both are whole mosaic periods
 
@@ -26,7 +28,7 @@ def unpack(path: str, at: int, pool: Executor) -> tuple[np.ndarray, rawpy.RawPy]
         f.seek(100)
         at += int.from_bytes(f.read(4), "big")
         f.seek(at)
-        head = f.read(struct.calcsize(HEADER))
+        head = f.read(16)
         if len(head) < 16:
             return None
         sig, lossless, kind, bits, h, _, w, col, n, lines = struct.unpack(HEADER, head)
@@ -59,18 +61,11 @@ def _dng(mosaic: np.ndarray, pattern: np.ndarray, black: int, white: int, xyz_to
     """The smallest DNG that LibRaw demosaics exactly like the RAF. The matrix matters: directions are chosen in Lab."""
     h, w = mosaic.shape
     at = 1024
-    matrix = np.stack([np.rint(xyz_to_cam * 10000), np.full((3, 3), 10000)], axis=-1)
-    tags = [(254, "I", [0]), (256, "I", [w]), (257, "I", [h]), (258, "H", [16]), (259, "H", [1]), (262, "H", [32803]),
-            (273, "I", [at]), (277, "H", [1]), (278, "I", [h]), (279, "I", [2 * h * w]), (33421, "H", [6, 6]), (33422, "B", pattern.ravel()),
-            (50706, "B", [1, 4, 0, 0]), (50714, "I", [black]), (50717, "I", [white]), (50721, "i", matrix.ravel()), (50778, "H", [21])]
-    ifd, extra = struct.pack("<H", len(tags)), b""
-    for tag, code, v in tags:
-        b = struct.pack(f"<{len(v)}{code}", *(int(x) for x in v))
-        count, kind = (len(v) // 2, 10) if code == "i" else (len(v), {"B": 1, "H": 3, "I": 4}[code])
-        if len(b) > 4:
-            b, extra = struct.pack("<I", 14 + 12 * len(tags) + len(extra)), extra + b
-        ifd += struct.pack("<HHI", tag, kind, count) + b.ljust(4, b"\0")
-    return (b"II*\0\x08\0\0\0" + ifd + b"\0\0\0\0" + extra).ljust(at, b"\0") + mosaic.astype("<u2").tobytes()
+    matrix = np.stack([np.rint(xyz_to_cam * 10000), np.full((3, 3), 10000)], axis=-1).astype("<i4")
+    tags = {254: _long(0), 256: _long(w), 257: _long(h), 258: _short(16), 259: _short(1), 262: _short(32803),
+            273: _long(at), 277: _short(1), 278: _long(h), 279: _long(2 * h * w), 33421: _short(6, 6), 33422: (1, 36, pattern.astype(np.uint8).tobytes()),
+            50706: (1, 4, b"\1\4\0\0"), 50714: _long(black), 50717: _long(white), 50721: (10, 9, matrix.tobytes()), 50778: _short(21)}
+    return (b"II*\0\x08\0\0\0" + _put_ifd(tags, 8)).ljust(at, b"\0") + mosaic.astype("<u2").tobytes()
 
 
 def demosaic(vis: np.ndarray, pattern: np.ndarray, black: np.ndarray, white: int, wb: np.ndarray, xyz_to_cam: np.ndarray,

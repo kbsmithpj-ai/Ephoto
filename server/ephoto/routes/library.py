@@ -9,10 +9,9 @@ from starlette.responses import Response
 
 from ..catalog import new_id
 from ..jobs import UserError
-from .common import JSONBytes, Svc
+from .common import OK, JSONBytes, Svc
 
 router = APIRouter()
-OK = {"ok": True}
 LUT_GONE = "That look file is no longer here."
 
 
@@ -105,6 +104,6 @@ def add_lut(s: Svc, name: str = Body(), cube: str = Body()) -> JSONBytes:
 @router.delete("/luts/{i}")
 def delete_lut(s: Svc, i: str) -> dict:
     f = _lut_file(s, i)
-    s.catalog.delete_lut(i.removeprefix("lut:"))
+    s.catalog.delete_doc("luts", f.stem)
     f.unlink(missing_ok=True)
     return OK

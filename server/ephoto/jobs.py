@@ -121,36 +121,37 @@ class JobManager:
 
     def __init__(self, bus: EventBus):
         self._bus = bus
-        self._jobs: dict[str, tuple[Job, threading.Thread]] = {}
+        self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
 
     def start(self, kind: str, title: str, total: int, fn: Callable[[Job], Any]) -> Job:
         job = Job(self._bus.publish, kind, title, total)
-        t = threading.Thread(target=job.run, args=(fn,), name=f"job-{kind}", daemon=True)
+        job.thread = threading.Thread(target=job.run, args=(fn,), name=f"job-{kind}", daemon=True)
         with self._lock:
-            self._jobs[job.id] = job, t
-            for old in [i for i, (j, _) in self._jobs.items() if j.state != "running"][: max(0, len(self._jobs) - self.KEEP)]:
+            self._jobs[job.id] = job
+            for old in [i for i, j in self._jobs.items() if j.state != "running"][: max(0, len(self._jobs) - self.KEEP)]:
                 del self._jobs[old]
         job.update(force=True)
-        t.start()
+        job.thread.start()
         return job
 
     def cancel(self, job_id: str) -> bool:
         with self._lock:
-            job, _ = self._jobs.get(job_id, (None, None))
+            job = self._jobs.get(job_id)
         if job:
             job.cancelled = True
         return job is not None
 
     def list(self) -> list[dict]:
         with self._lock:
-            return [j.to_dict() for j, _ in reversed(self._jobs.values())]
+            return [j.to_dict() for j in reversed(self._jobs.values())]
 
-    def shutdown(self, timeout: float = 5.0) -> None:
+    def shutdown(self) -> None:
+        """Stops every job. Waits at most five seconds in all."""
         with self._lock:
             running = list(self._jobs.values())
-        for job, _ in running:
+        for job in running:
             job.cancelled = True
-        end = time.monotonic() + timeout
-        for _, t in running:
-            t.join(max(0.0, end - time.monotonic()))
+        end = time.monotonic() + 5
+        for job in running:
+            job.thread.join(max(0.0, end - time.monotonic()))

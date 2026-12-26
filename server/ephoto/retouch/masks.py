@@ -1,6 +1,4 @@
 """Automatic masks: subject, background, sky, skin, face, and the object under a click."""
-from __future__ import annotations
-
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -8,7 +6,7 @@ import cv2
 import numpy as np
 
 from . import modelstore
-from ._img import LRU, LUMA, area, bbox, blur, dilate, enc, erode, guided, resize_long, shrink, smoothstep, srgb8
+from ._img import LRU, LUMA, area, bbox, blur, close, dilate, enc, erode, guided, resize_long, shrink, smoothstep, srgb8, weighted
 
 LONG = 1600
 _masks = LRU(160 << 20)
@@ -23,8 +21,7 @@ def view(key, get_linear):
         lin = resize_long(get_linear("preview"), LONG)
         y = np.maximum(lin @ LUMA, 1e-4)
         ev = float(np.clip(np.log2(0.18) - np.log2(y[::4, ::4]).mean(), -4, 6))
-        rgb = srgb8(lin, ev)
-        return (lin, rgb, ev), lin.nbytes + rgb.nbytes
+        return lin, srgb8(lin, ev), ev
     return _views.once(key, make)
 
 
@@ -40,14 +37,14 @@ def _snap(p, lin, ev, radii, lo=0.12, hi=0.88):
     return smoothstep(lo, hi, p)
 
 
-def _largest(m):
-    n, lab, st, _ = cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=4)
-    return lab == 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA])) if n > 1 else m
-
-
 def _pieces(m):
-    """Labels of the connected parts of a mask, 0 outside."""
-    return cv2.connectedComponents(m.astype(np.uint8), connectivity=4)[1]
+    """Labels of the connected parts of a mask, 0 outside, and OpenCV's statistics of every label."""
+    return cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=4)[1:3]
+
+
+def _largest(m):
+    lab, st = _pieces(m)
+    return lab == 1 + np.argmax(st[1:, cv2.CC_STAT_AREA]) if len(st) > 1 else m
 
 
 def _touching(lab, top):
@@ -63,28 +60,23 @@ def _grab_cut(img, gc, rounds):
         cv2.grabCut(img, gc, None, np.zeros((1, 65)), np.zeros((1, 65)), rounds, cv2.GC_INIT_WITH_MASK)
     except cv2.error:
         return None
-    return (gc == cv2.GC_FGD) | (gc == cv2.GC_PR_FGD)
+    return gc % 2 == 1      # GC_FGD or GC_PR_FGD
 
 
 # ---------------------------------------------------------------- faces
 
-def _log_level(v):
-    """Set OpenCV's log level and return the old one; where that lives differs between versions."""
-    f = getattr(getattr(cv2.utils, "logging", None), "setLogLevel", None) or getattr(cv2, "setLogLevel", None)
-    return f(v) if f is not None and v is not None else None
+# sets OpenCV's log level and returns the old one; it moved in version 5
+_log_level = getattr(cv2, "setLogLevel", None) or cv2.utils.logging.setLogLevel
 
 
 def faces(key, get_linear):
     """[{box:(x0,y0,x1,y1), pts: 5x2 (eyes, nose, mouth corners), score}] in pixels of `view`."""
-    def make():
-        found = _find_faces(*view(key, get_linear)[:2])
-        return found, 512 * (1 + len(found))
-    return _masks.once((key, "faces"), make)
+    return _masks.once((key, "faces"), lambda: _find_faces(*view(key, get_linear)[:2]))
 
 
 def _find_faces(lin, rgb):
     p = modelstore.path_of("yunet")
-    if p is None or not hasattr(cv2, "FaceDetectorYN"):
+    if p is None:
         return []
     found = []
     for long_edge in (1120, 448):  # small faces, then faces that fill the frame
@@ -118,22 +110,23 @@ def _plausible(f, lin):
 
 def _face_frame(f):
     """(centre between eyes, unit x towards the picture's right eye, unit y down the face, eye distance)."""
-    a, b = f["pts"][0], f["pts"][1]
+    a, b = f["pts"][:2]
     if a[0] > b[0]:
         a, b = b, a
     c = (a + b) / 2
     m = (f["pts"][3] + f["pts"][4]) / 2
-    ex = b - a
-    ln = max(np.hypot(*ex), 0.28 * (f["box"][2] - f["box"][0]))
-    ex = ex / max(np.hypot(*ex), 1e-3)
+    apart = np.hypot(*(b - a))
+    ln = max(apart, 0.28 * (f["box"][2] - f["box"][0]))
+    ex = (b - a) / max(apart, 1e-3)
     ey = np.array([-ex[1], ex[0]])
     if ey @ (m - c) < 0:
         ey = -ey
     return c, ex, ey, float(ln)
 
 
-def _ell(shape, c, rx, ry, ex):
-    yy, xx = np.mgrid[:shape[0], :shape[1]].astype(np.float32)
+def _ell(crop, c, rx, ry, ex):
+    """Distance from c for every pixel of the crop, 1 on the ellipse whose half axis rx lies along ex."""
+    yy, xx = np.mgrid[crop]
     dx, dy = xx - c[0], yy - c[1]
     return np.sqrt(((dx * ex[0] + dy * ex[1]) / rx) ** 2 + ((-dx * ex[1] + dy * ex[0]) / ry) ** 2)
 
@@ -141,25 +134,24 @@ def _ell(shape, c, rx, ry, ex):
 def _face_crop(f, shape, grow=0.7):
     b = f["box"]
     m = grow * (b[2] - b[0])
-    x0, y0 = max(0, int(b[0] - m)), max(0, int(b[1] - m))
-    return x0, y0, min(shape[1], int(b[2] + m) + 1), min(shape[0], int(b[3] + m) + 1)
+    return np.s_[max(0, int(b[1] - m)):min(shape[0], int(b[3] + m) + 1), max(0, int(b[0] - m)):min(shape[1], int(b[2] + m) + 1)]
 
 
 def feature_zones(f, shape):
-    """(crop rect, zone, near, hard) for one face: eyes+brows, nostrils and lips; the wider area around them; eyes and lips proper."""
-    x0, y0, x1, y1 = _face_crop(f, shape)
+    """(crop, zone, near, hard) for one face: eyes+brows, nostrils and lips; the wider area around them; eyes and lips proper."""
+    crop = _face_crop(f, shape)
     _, ex, ey, d = _face_frame(f)
     p = f["pts"]
     mouth, mw = (p[3] + p[4]) / 2, max(np.hypot(*(p[3] - p[4])), 0.6 * d)
 
     def ells(*parts):
         """Union of ellipses: centre, how far down from it, half width, half height."""
-        return np.any([_ell((y1 - y0, x1 - x0), c + down * d * ey - (x0, y0), rx, ry * d, ex) < 1 for c, down, rx, ry in parts], 0)
+        return np.any([_ell(crop, c + down * d * ey, rx, ry * d, ex) < 1 for c, down, rx, ry in parts], 0)
     zone = ells(*((e, -0.14, 0.37 * d, 0.32) for e in p[:2]), (p[2], 0.10, 0.32 * d, 0.13), (mouth, 0.04, 0.49 * mw, 0.22))
     # around eyes and mouth creases and shadows are normal: only clearly red marks count there
     near = zone | ells(*((e, 0.06, 0.62 * d, 0.48) for e in p[:2]), (mouth, 0.04, 0.78 * mw, 0.42))
     hard = ells(*((e, 0, 0.27 * d, 0.14) for e in p[:2]), (mouth, 0.02, 0.55 * mw, 0.17))
-    return (x0, y0, x1, y1), zone, near, hard
+    return crop, zone, near, hard
 
 
 # ---------------------------------------------------------------- skin
@@ -184,20 +176,19 @@ def _maha(ch, mu, cov):
 def _face_skin(lin, f):
     """Median and spread of this face's own skin colour and brightness (cheeks, nose bridge)."""
     c, ex, ey, d = _face_frame(f)
-    x0, y0, x1, y1 = _face_crop(f, lin.shape, 0.1)
-    m = np.zeros((y1 - y0, x1 - x0), bool)
-    for side, down, rx in ((-0.45, 0.62, 0.26), (0.45, 0.62, 0.26), (0, 0.25, 0.14)):
-        m |= _ell(m.shape, c + side * d * ex + down * d * ey - (x0, y0), rx * d, 0.24 * d, ex) < 1
+    crop = _face_crop(f, lin.shape, 0.1)
+    m = np.any([_ell(crop, c + side * d * ex + down * d * ey, rx * d, 0.24 * d, ex) < 1
+                for side, down, rx in ((-0.45, 0.62, 0.26), (0.45, 0.62, 0.26), (0, 0.25, 0.14))], 0)
     if m.sum() < 12:
         return None
-    px = lin[y0:y1, x0:x1][m]
+    px = lin[crop][m]
     ch = _chroma(px)
     y = np.log2(np.maximum(px @ LUMA, 0) + 0.002)
     mu = np.median(ch, 0)
     q = ch - mu
     k = (np.abs(q) < 0.35).all(1)
     cov = np.cov(q[k].T) if k.sum() > 8 else np.eye(2) * 0.01
-    return mu.astype(np.float32), (cov + np.eye(2) * 0.006).astype(np.float32), float(np.median(y))
+    return mu, (cov + np.eye(2) * 0.006).astype(np.float32), float(np.median(y))
 
 
 def skin_prob(lin, fs):
@@ -221,11 +212,10 @@ def _skin(key, gl):
     fs = faces(key, gl)
     p, known = skin_prob(lin, fs)
     # skin comes in smooth, sizeable patches
-    core = blur(p, max(2.0, 0.004 * max(p.shape)))
-    p = p * smoothstep(0.25, 0.6, core)
+    p = p * smoothstep(0.25, 0.6, blur(p, max(2.0, 0.004 * max(p.shape))))
     for f in fs:        # eyes and lips are never skin, whatever their colour
-        (x0, y0, x1, y1), _, _, hard = feature_zones(f, p.shape)
-        p[y0:y1, x0:x1][hard] = 0
+        crop, _, _, hard = feature_zones(f, p.shape)
+        p[crop][hard] = 0
     if known:   # a pale backdrop can share the face's chroma: skin has to belong to the subject
         sp = ahead.result()
         if sp is not None and sp[1] > 0.35:
@@ -242,23 +232,19 @@ def _face(key, gl):
     fs = faces(key, gl)
     out = np.zeros(lin.shape[:2], np.float32)
     for f in fs:
-        x0, y0, x1, y1 = _face_crop(f, lin.shape, 0.45)
-        ex = _face_frame(f)[1]
-        sh = (y1 - y0, x1 - x0)
-        b = f["box"]
+        crop, b = _face_crop(f, lin.shape, 0.45), f["box"]
         w, h = b[2] - b[0], b[3] - b[1]
-        e = _ell(sh, (b[:2] + b[2:]) / 2 - (x0, y0), 0.54 * w, 0.56 * h, ex)
+        e = _ell(crop, (b[:2] + b[2:]) / 2, 0.54 * w, 0.56 * h, _face_frame(f)[1])
+        sh = e.shape
         s = min(1.0, 260 / max(sh))
         sz = (max(8, round(sh[1] * s)), max(8, round(sh[0] * s)))
         se = cv2.resize(e, sz)
         gc = np.select([se < 0.55, se < 1, se < 1.25], [cv2.GC_FGD, cv2.GC_PR_FGD, cv2.GC_PR_BGD], cv2.GC_BGD).astype(np.uint8)
-        m = _grab_cut(area(rgb[y0:y1, x0:x1], *sz)[..., ::-1].copy(), gc, 4)
+        m = _grab_cut(area(rgb[crop], *sz)[..., ::-1].copy(), gc, 4)
         m = (se < 1 if m is None else _largest(m)).astype(np.float32)
-        k = max(3, int(0.05 * max(sz)) | 1)
-        m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
-        m = cv2.resize(blur(m, 1.0), sh[::-1])
-        m = _snap(m * (e < 1.25), lin[y0:y1, x0:x1], ev, ((max(2, int(0.03 * w)), 5e-4),), 0.2, 0.8)
-        out[y0:y1, x0:x1] = np.maximum(out[y0:y1, x0:x1], m)
+        m = cv2.resize(blur(close(m, max(3, int(0.05 * max(sz)) | 1)), 1.0), sh[::-1])
+        m = _snap(m * (e < 1.25), lin[crop], ev, ((max(2, int(0.03 * w)), 5e-4),), 0.2, 0.8)
+        out[crop] = np.maximum(out[crop], m)
     return _u8(out), max((f["score"] for f in fs), default=0.0)
 
 
@@ -281,10 +267,7 @@ def _saliency(rgb):
 
 def _subject_prob(key, gl):
     """(probability map, confidence), or None without a net."""
-    def make():
-        r = _find_subject(view(key, gl)[1])
-        return r, r[0].nbytes if r else 0
-    return _masks.once((key, "prob", modelstore.installed("isnet")), make)
+    return _masks.once((key, "prob", modelstore.installed("isnet")), lambda: _find_subject(view(key, gl)[1]))
 
 
 def _find_subject(rgb):
@@ -320,7 +303,7 @@ def _iou(a, b):
 def _subject(key, gl):
     r = _subject_prob(key, gl)
     if r is None:
-        return _object(key, gl, (0.5, 0.5))
+        return _object(key, gl)
     lin, _, ev = view(key, gl)
     p, conf = r
     # let the edge refinement act only near the boundary, so flat dark clothes keep full weight
@@ -350,14 +333,14 @@ def _sky(key, gl):
     warm = (ch[..., 0] > 0.9) | (ch[..., 1] > 1.6)
     med = float(np.median(y))
     calm = (tex < 0.06) & (g < 0.10) & ~green & ~warm & (y > med - 2.5)
-    lab = _pieces(calm)
+    lab, _ = _pieces(calm)
     ids = _touching(lab, top)
     empty = np.zeros((H, W), np.uint8)
     if len(ids):
         # the brightest large piece leads; much darker pieces at the top are roofs, walls or objects
         tone = np.array([np.median(y[lab == i]) for i in ids])
         size = np.array([(lab == i).sum() for i in ids])
-        lead = int(np.argmax(np.sqrt(size) * np.exp2(0.7 * (tone - tone.max()))))
+        lead = np.argmax(np.sqrt(size) * np.exp2(0.7 * (tone - tone.max())))
         ids = ids[np.abs(tone - tone[lead]) < 1.4]
     grown = np.isin(lab, ids)
     cover = float(grown[:top].any(0).mean())
@@ -373,30 +356,30 @@ def _sky(key, gl):
     wide = lambda a: blur(a, sg) + 0.02 * blur(a, 4 * sg)
     for _ in range(3):
         w0 = core.astype(np.float32)
-        d = G3 - wide(G3 * w0[..., None]) / np.maximum(wide(w0), 1e-6)[..., None]
+        d = G3 - weighted(G3, w0, 1e-6, wide)
         off = np.abs(d[..., 0]) / 0.75 + np.hypot(d[..., 1], d[..., 2]) / 0.45 + np.maximum(tex - 0.05, 0) / 0.05
-        lab = _pieces((off < 1.0) & ~green)
+        lab, _ = _pieces((off < 1.0) & ~green)
         m = np.isin(lab, _touching(lab, top))
         nc = erode(m, 3)
-        if nc.sum() < 20 or abs(int(nc.sum()) - int(core.sum())) < 0.003 * h * w:
+        if nc.sum() < 20 or abs(nc.sum() - core.sum()) < 0.003 * h * w:
             break
         core = nc
     gc = np.where(m, cv2.GC_PR_FGD, np.where(off > 2.2, cv2.GC_BGD, cv2.GC_PR_BGD)).astype(np.uint8)
     gc[erode(m, 5) & (off < 0.6)] = cv2.GC_FGD
     gc[~dilate(m, 9)] = cv2.GC_BGD
-    img = _u8(np.dstack([d[..., 0] / 3 + 0.5, d[..., 1] / 2 + 0.5, np.clip(tex * 5, 0, 1)]))
+    img = _u8(np.dstack([d[..., 0] / 3 + 0.5, d[..., 1] / 2 + 0.5, tex * 5]))
     cut = _grab_cut(img, gc, 3)
     m = m if cut is None else cut
     # everything must hang from the top edge
-    n, lab, st, _ = cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=4)
+    lab, st = _pieces(m)
     keep = [i for i in _touching(lab, top) if st[i, cv2.CC_STAT_AREA] > 0.002 * h * w]
     m = np.isin(lab, keep)
     if m.sum() < 0.01 * h * w:
         return empty, 0.03
     # gaps between branches or lamp posts: sky-coloured islands well above the skyline
     bottom = np.where(m.any(0), h - np.argmax(m[::-1], 0), 0)
-    sk = float(np.percentile(bottom[bottom > 0], 50))
-    for i in range(1, n):
+    sk = float(np.median(bottom[bottom > 0]))
+    for i in range(1, len(st)):
         if i not in keep and st[i, 1] + st[i, 3] < sk and st[i, cv2.CC_STAT_AREA] > 12:
             m |= lab == i
     a_tex, a_other = float(np.median(tex[m])), float(np.median(tex[~m])) if (~m).any() else 0.0
@@ -413,11 +396,11 @@ def _sky(key, gl):
         conf *= 0.6
     if conf < 0.2:
         return empty, conf
-    up = lambda a: cv2.resize(a, (w * k, h * k))[:H, :W]
+    up = lambda a: cv2.resize(a, None, fx=k, fy=k)[:H, :W]
     # the texture test keeps a few cells clear of lamp posts and branches; at full mask resolution
     # tone alone decides there
     w0 = m.astype(np.float32)
-    mean = blur(G3 * w0[..., None], 5) / np.maximum(blur(w0, 5), 1e-3)[..., None]
+    mean = weighted(G3, w0, 1e-3, blur, 5)
     near = up(dilate(w0, 9))
     fine = np.abs(blur(fy, 0.8) - up(mean[..., 0]))
     noise = float(np.median(fine[up(w0) > 0.9]))
@@ -447,14 +430,14 @@ def _sam(rgb, pt):
     share = (m > 0).mean((1, 2))
     iou[share < 2e-4] -= 1
     iou += 0.06 * (share > 0.01)      # prefer whole things to parts when it is a close call
-    i = int(np.argmax(iou))
+    i = np.argmax(iou)
     return cv2.resize(1 / (1 + np.exp(-np.clip(m[i], -12, 12))), (w, h)), float(np.clip(iou[i], 0, 1))
 
 
-def _object(key, gl, point):
+def _object(key, gl, point=(0.5, 0.5)):
     lin, rgb, ev = view(key, gl)
     H, W = lin.shape[:2]
-    pt = np.clip(point or (0.5, 0.5), 0, 1).tolist()
+    pt = np.clip(point, 0, 1).tolist()
     r = _sam(rgb, pt)
     if r is not None:
         return _u8(_snap(r[0], lin, ev, ((5, 1e-4),))), r[1]
@@ -484,8 +467,8 @@ def _object(key, gl, point):
     gc[m] = cv2.GC_PR_FGD
     gc[erode(erode(m, 3), 3) & (drift < 14)] = cv2.GC_FGD
     gc[max(0, py - 2):py + 3, max(0, px - 2):px + 3] = cv2.GC_FGD
-    if not (gc == cv2.GC_BGD).any() and not (gc == cv2.GC_PR_BGD).any():
-        gc[0], gc[-1] = cv2.GC_PR_BGD, cv2.GC_PR_BGD
+    if (gc % 2 == 1).all():     # GrabCut needs some background
+        gc[[0, -1]] = cv2.GC_PR_BGD
     m2 = _grab_cut(lab8, gc, 5)
     if m2 is None:
         m2, iou = m, 0.3
@@ -495,8 +478,8 @@ def _object(key, gl, point):
     m2 = cv2.morphologyEx(m2.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)) > 0
     rim = dilate(m2, 3) & dilate(~m2, 3)
     edge = float(np.median(dilate(g, 3)[rim])) if rim.any() else 0.0
-    conf = float(np.clip(0.25 + 0.4 * iou + 0.3 * np.clip(edge / 6, 0, 1), 0, 0.9))
-    p = cv2.resize(blur(m2.astype(np.float32), 0.7), (w * k, h * k))[:H, :W]
+    conf = min(0.9, 0.25 + 0.4 * iou + 0.3 * min(edge / 6, 1))
+    p = cv2.resize(blur(m2.astype(np.float32), 0.7), None, fx=k, fy=k)[:H, :W]
     return _u8(_snap(p, lin, ev, ((8, 2e-4), (4, 1e-4)), 0.2, 0.8)), conf
 
 
@@ -518,7 +501,7 @@ def _natural_size(geo, g):
 
 
 def _component(m, x, y):
-    lab = _pieces(m)
+    lab, _ = _pieces(m)
     return lab == lab[y, x] if lab[y, x] > 0 else _largest(m)
 
 
@@ -540,16 +523,14 @@ def _geodesic(cost, x, y):
 # ---------------------------------------------------------------- entry
 
 def ai_mask(key, get_linear, info, kind, point=None):
-    if kind not in ("subject", "background", "sky", "skin", "face", "object"):
+    find = {"subject": _subject, "background": _subject, "sky": _sky, "skin": _skin, "face": _face, "object": _object}.get(kind)
+    if find is None:
         raise ValueError(f"Unknown mask kind: {kind}")
-    opt = (modelstore.installed("isnet"), modelstore.installed("efficientsam"))
-    pk = tuple(round(float(v), 4) for v in point) if kind == "object" and point else None
-    k = (key, kind if kind != "background" else "subject", pk, opt)
+    at = [point] if kind == "object" and point else []
 
     def make():
-        fn = {"sky": _sky, "skin": _skin, "face": _face}.get(kind, _subject)
-        a, c = _object(key, get_linear, point) if kind == "object" else fn(key, get_linear)
+        a, c = find(key, get_linear, *at)
         a.setflags(write=False)
-        return (a, float(c)), a.nbytes
-    a, c = _masks.once(k, make)
+        return a, float(c)
+    a, c = _masks.once((key, find, *at, modelstore.installed("isnet"), modelstore.installed("efficientsam")), make)
     return (255 - a if kind == "background" else a), c

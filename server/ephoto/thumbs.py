@@ -10,6 +10,7 @@ import io
 import os
 import shutil
 import threading
+import time
 from contextlib import suppress
 from pathlib import Path
 from typing import Callable
@@ -24,11 +25,44 @@ SIZES = (256, 512, 1600)
 MAX_LARGE_BYTES = 1_500_000_000  # room for the 1600 px files before the oldest are dropped
 
 
-def _write(path: Path, data: bytes) -> None:
+# ---- files of a cache folder, also used for decoded pixels
+Files = list[tuple[float, int, str]]  # time of last use, size, path
+
+
+def write_file(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{threading.get_ident()}.part")
     tmp.write_bytes(data)
     os.replace(tmp, path)
+
+
+def files_in(folder: Path) -> Files:
+    """Every file below a folder. Removes what a crash left half written."""
+    out = []
+    for root, _, names in os.walk(folder):
+        for p in (os.path.join(root, n) for n in names):
+            with suppress(OSError):
+                s = os.stat(p)
+                if p.endswith(".part") and time.time() - s.st_mtime > 3600:
+                    os.unlink(p)
+                else:
+                    out.append((s.st_mtime, s.st_size, p))
+    return out
+
+
+def total_size(files: Files) -> int:
+    return sum(size for _, size, _ in files)
+
+
+def drop_oldest(files: Files, total: float, room: float) -> float:
+    """Deletes files, oldest first, until `total` has come down to `room`. Returns the new total."""
+    for _, size, p in sorted(files):
+        if total <= room:
+            break
+        with suppress(OSError):
+            os.unlink(p)
+            total -= size
+    return total
 
 
 def _shrink(data: bytes, size: int) -> bytes:
@@ -56,15 +90,13 @@ class Thumbs:
 
     def _kept(self, f: Path, key: str, make: Callable[[], bytes]) -> bytes:
         """The file f, made first if it isn't there yet."""
-        try:
+        with suppress(OSError):
             return f.read_bytes()
-        except OSError:
-            pass
         with self._lock(key):
             if f.exists():
                 return f.read_bytes()
             data = make()
-            _write(f, data)
+            write_file(f, data)
             return data
 
     # ---- unedited
@@ -98,7 +130,7 @@ class Thumbs:
         except Exception as e:
             raise UserError("That thumbnail isn’t a JPEG picture.") from e
         with self._lock(photo_id):
-            _write(self._rendered(photo_id), data)
+            write_file(self._rendered(photo_id), data)
             self._drop_derived(photo_id)
 
     def rendered(self, photo_id: str, rev: int, size: int) -> bytes | None:
@@ -123,28 +155,15 @@ class Thumbs:
 
     def copy_rendered(self, src_id: str, dst_id: str) -> None:
         with suppress(FileNotFoundError):
-            _write(self._rendered(dst_id), self._rendered(src_id).read_bytes())
+            write_file(self._rendered(dst_id), self._rendered(src_id).read_bytes())
 
     # ---- upkeep
-    def _files(self) -> list[tuple[str, os.stat_result]]:
-        out = []
-        for root, _, names in os.walk(self.cache_dir):
-            for n in names:
-                p = os.path.join(root, n)
-                with suppress(OSError):
-                    out.append((p, os.stat(p)))
-        return out
-
     def cache_bytes(self) -> int:
-        return sum(s.st_size for _, s in self._files())
+        return total_size(files_in(self.cache_dir))
 
     def prune(self) -> None:
-        large = sorted(((s.st_mtime, s.st_size, p) for p, s in self._files() if p.endswith("-1600.jpg")), reverse=True)
-        total = 0
-        for _, size, p in large:
-            total += size
-            if total > MAX_LARGE_BYTES:
-                Path(p).unlink(missing_ok=True)
+        large = [f for f in files_in(self.cache_dir) if f[2].endswith("-1600.jpg")]
+        drop_oldest(large, total_size(large), MAX_LARGE_BYTES)
 
     def clear(self) -> None:
         shutil.rmtree(self.cache_dir, ignore_errors=True)

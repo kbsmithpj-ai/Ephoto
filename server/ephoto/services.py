@@ -23,9 +23,8 @@ CPUS = os.cpu_count() or 4
 class Services:
     def __init__(self, home: str | os.PathLike, backends: Backends | None = None):
         self.home = Path(home).expanduser().resolve()
-        self.home.mkdir(parents=True, exist_ok=True)
         for d in ("cache", "models", "luts", "backups", "Uploads"):
-            (self.home / d).mkdir(exist_ok=True)
+            (self.home / d).mkdir(parents=True, exist_ok=True)
         self.backends = backends or Backends()
         self.catalog = Catalog(self.home / "catalog.db")
         self.bus = EventBus()
@@ -60,19 +59,15 @@ class Services:
             self.backends.raw.set_limits(disk_bytes=int(n * 1e9))
 
     def _housekeeping(self) -> None:
-        last_prune = 0.0
-        try:
-            self.apply_cache_limit()
-        except Exception:
-            log.exception("could not load the imaging library")
+        last_prune, steps = 0.0, [self.apply_cache_limit]
         while not self._stop.is_set():
-            steps = [self.catalog.backup, self.check_missing]
+            steps += [self.catalog.backup, self.check_missing]
             if time.monotonic() - last_prune > 3600:
                 last_prune = time.monotonic()
                 steps.append(self.thumbs.prune)
-            for step in steps:
+            while steps:
                 try:
-                    step()
+                    steps.pop(0)()
                 except Exception:
                     if not self._stop.is_set():
                         log.exception("housekeeping")
@@ -88,8 +83,7 @@ class Services:
             if self._stop.is_set():
                 return
             try:
-                with os.scandir(folder) as it:
-                    here = {e.name for e in it}
+                here = set(os.listdir(folder))
             except OSError:
                 here = set()
             for p in ps:

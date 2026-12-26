@@ -3,8 +3,6 @@
 All matching and blending happens in a log2 encoding of linear Rec.2020 (stops above a small
 offset), because that is close to how a strong tone curve will later reveal differences.
 """
-from __future__ import annotations
-
 import threading
 from collections import OrderedDict
 
@@ -16,26 +14,23 @@ LUMA = np.array([0.2627, 0.6780, 0.0593], np.float32)  # Rec.2020
 _TO_SRGB = np.array([[1.660491, -0.587641, -0.072850], [-0.124550, 1.132900, -0.008349], [-0.018151, -0.100579, 1.118730]], np.float32)
 
 _g = np.arange(16384) / 16383
-_TO8 = (np.where(_g <= 0.0031308, 12.92 * _g, 1.055 * np.power(np.maximum(_g, 1e-9), 1 / 2.4) - 0.055) * 255 + 0.5).astype(np.uint8)
+_TO8 = (np.where(_g <= 0.0031308, 12.92 * _g, 1.055 * _g ** (1 / 2.4) - 0.055) * 255 + 0.5).astype(np.uint8)
 
 
 def enc(lin: np.ndarray) -> np.ndarray:
     x = np.asarray(lin, np.float32)
-    y = cv2.log(np.maximum(x, np.float32(-0.5 * BIAS)) + np.float32(BIAS))
-    y *= np.float32(1.4426950408889634)
+    y = cv2.log(np.maximum(x, -0.5 * BIAS) + BIAS)
+    y *= 1.4426950408889634
     return y.reshape(x.shape)
 
 
 def dec(e: np.ndarray) -> np.ndarray:
-    e = np.asarray(e, np.float32)
-    y = cv2.exp(e * np.float32(0.6931471805599453)).reshape(e.shape)
-    y -= np.float32(BIAS)
-    return y
+    return cv2.exp(e * 0.6931471805599453) - BIAS
 
 
 def srgb8(lin: np.ndarray, ev: float) -> np.ndarray:
     """Linear Rec.2020 -> display sRGB u8, for the neural nets and Lab statistics."""
-    x = np.maximum((np.asarray(lin, np.float32) * np.float32(2.0 ** ev)) @ _TO_SRGB.T, 0)
+    x = np.maximum((lin * 2.0 ** ev) @ _TO_SRGB.T, 0)
     m = x.max(axis=2, keepdims=True)        # keep highlights (skies) from clipping flat
     x = x * np.where(m > 0.6, (0.6 + 0.4 * (1 - np.exp(-(m - 0.6) / 0.4))) / np.maximum(m, 1e-6), 1)
     return _TO8[(np.clip(x, 0, 1) * 16383 + 0.5).astype(np.uint16)]
@@ -49,7 +44,7 @@ def smoothstep(e0: float, e1: float, x):
 def blur(x: np.ndarray, sigma: float) -> np.ndarray:
     if sigma < 0.3:
         return x
-    return cv2.GaussianBlur(x, (0, 0), float(sigma))
+    return cv2.GaussianBlur(x, (0, 0), sigma)
 
 
 def area(x: np.ndarray, w: int, h: int) -> np.ndarray:
@@ -63,6 +58,11 @@ def dilate(m: np.ndarray, n: int) -> np.ndarray:
 
 def erode(m: np.ndarray, n: int) -> np.ndarray:
     return ~dilate(~m, n)
+
+
+def close(m: np.ndarray, n: int) -> np.ndarray:
+    """Close holes and gaps narrower than a disc of n cells."""
+    return cv2.morphologyEx(m, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (n, n)))
 
 
 def bbox(m: np.ndarray):
@@ -89,6 +89,11 @@ def shrink(x: np.ndarray, k: int) -> np.ndarray:
     return area(x, x.shape[1] // k, x.shape[0] // k)
 
 
+def weighted(x: np.ndarray, w: np.ndarray, least: float, average, *how) -> np.ndarray:
+    """average(x, *how), with every cell counting by its weight."""
+    return average(x * w[..., None], *how) / np.maximum(average(w, *how), least)[..., None]
+
+
 def resize_long(a: np.ndarray, long_edge: int) -> np.ndarray:
     """Area downsample of a half-float image to a given long edge (never upsamples)."""
     h, w = a.shape[:2]
@@ -107,7 +112,7 @@ def guided(guide: np.ndarray, src: np.ndarray, radius: int, eps: float, sub: int
     size = max(1, w // sub), max(1, h // sub)
     n = 2 * max(1, radius // sub) + 1
     box = lambda x: cv2.blur(x, (n, n), borderType=cv2.BORDER_REFLECT)
-    I, p = area(guide, *size), area(src.astype(np.float32), *size)
+    I, p = area(guide, *size), area(src, *size)
     mI, mp = box(I), box(p)
     b = [box(I[..., i] * p) - mI[..., i] * mp for i in range(3)]
     S = [box(I[..., i] * I[..., j]) - mI[..., i] * mI[..., j] + eps * (i == j) for i, j in ((0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2))]
@@ -142,8 +147,8 @@ def membrane(value: np.ndarray, weight: np.ndarray, lam: float) -> np.ndarray:
     """Smoothest field that follows `value` where `weight` > 0 (screened Laplace, coarse to fine)."""
     h, w = weight.shape
     if min(h, w) > 12:
-        ww = area(weight, w // 2, h // 2)
-        u = membrane(area(value * weight[..., None], w // 2, h // 2) / np.maximum(ww, 1e-6)[..., None], ww, min(lam * 4, 12.0))
+        half = w // 2, h // 2
+        u = membrane(weighted(value, weight, 1e-6, area, *half), area(weight, *half), min(lam * 4, 12.0))
         u, it = cv2.resize(u, (w, h)), 14
     else:
         u = np.broadcast_to((value * weight[..., None]).sum((0, 1)) / max(float(weight.sum()), 1e-6), value.shape).astype(np.float32)
@@ -187,17 +192,28 @@ def soften(u: np.ndarray, value: np.ndarray, weight: np.ndarray, lam: float, rea
     return u.astype(np.float32)
 
 
-def area_weights(n_in: int, x_in0: float, n_out: int, x_out0: int, scale: float) -> np.ndarray:
-    """Matrix averaging input pixels [x_in0+i, +1) into output cells of width `scale` input pixels."""
-    a = (x_out0 + np.arange(n_out)) * scale
-    lo = np.maximum(a[:, None], x_in0 + np.arange(n_in)[None])
-    hi = np.minimum(a[:, None] + scale, x_in0 + np.arange(n_in)[None] + 1)
-    return (np.maximum(hi - lo, 0) / scale).astype(np.float32)
+def area_weights(x0: int, x1: int, out0: int, out1: int, scale: float) -> np.ndarray:
+    """Matrix averaging the input pixels x0..x1 into the output cells out0..out1, each `scale` input pixels wide."""
+    x, a = np.arange(x0, x1), np.arange(out0, out1)[:, None] * scale
+    return (np.maximum(np.minimum(a + scale, x + 1) - np.maximum(a, x), 0) / scale).astype(np.float32)
+
+
+def vertex(a: float, b: float, c: float) -> float:
+    """Where between -0.5 and 0.5 the parabola through three equally spaced values has its minimum; 0 when b is not the lowest."""
+    if not (np.isfinite(a) and np.isfinite(c)) or b > min(a, c):
+        return 0.0
+    d = a - 2 * b + c
+    return float(np.clip(0.5 * (a - c) / d, -0.5, 0.5)) if d > 1e-9 else 0.0
+
+
+def _nbytes(v) -> int:
+    """About how much memory a cached value holds."""
+    return sum(map(_nbytes, v)) + 64 if isinstance(v, (list, tuple)) else getattr(v, "nbytes", 256)
 
 
 class LRU:
     """Tiny thread-safe byte-bounded LRU."""
-    every: list[LRU] = []
+    every: list = []
 
     def __init__(self, max_bytes: int):
         self.max, self.size = max_bytes, 0
@@ -208,32 +224,27 @@ class LRU:
 
     def get(self, k):
         with self.lock:
-            v = self.d.get(k)
-            if v is None:
-                return None
-            self.d.move_to_end(k)
-            return v[0]
+            if k in self.d:
+                self.d.move_to_end(k)
+                return self.d[k][0]
 
-    def put(self, k, v, nbytes: int = 256):
+    def put(self, k, v):
         with self.lock:
-            old = self.d.pop(k, None)
-            if old:
-                self.size -= old[1]
-            self.d[k] = (v, nbytes)
-            self.size += nbytes
+            n = _nbytes(v)
+            self.size += n - self.d.pop(k, (None, 0))[1]
+            self.d[k] = v, n
             while self.size > self.max and len(self.d) > 1:
-                _, (_, n) = self.d.popitem(last=False)
-                self.size -= n
+                self.size -= self.d.popitem(last=False)[1][1]
         return v
 
     def once(self, k, make):
-        """The cached value; make() -> (value, bytes) runs once even when several threads ask together."""
+        """The cached value; make() runs once even when several threads ask together."""
         with self.lock:
             gate = self.gates.setdefault(k, threading.Lock())
         try:
             with gate:
                 v = self.get(k)
-                return self.put(k, *make()) if v is None else v
+                return self.put(k, make()) if v is None else v
         finally:
             with self.lock:
                 self.gates.pop(k, None)

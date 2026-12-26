@@ -9,6 +9,7 @@ import logging
 from typing import Any, Awaitable, Callable
 
 import orjson
+from starlette.datastructures import Headers
 
 log = logging.getLogger("ephoto")
 NAMES = ("127.0.0.1", "localhost")
@@ -38,19 +39,16 @@ class LocalOnly:
         self.dev = dev
 
     def refusal(self, scope: dict) -> str | None:
-        h: dict[bytes, list[bytes]] = {}
-        for k, v in scope["headers"]:
-            h.setdefault(k.lower(), []).append(v)
-        host = h.get(b"host", [])
-        if len(host) != 1 or host[0].decode("latin-1").lower() not in self.hosts:
+        h = Headers(scope=scope)
+        host = h.getlist("host")
+        if len(host) != 1 or host[0].lower() not in self.hosts:
             return "Ephoto only answers its own window on this computer."
-        origin = h.get(b"origin")
-        if origin and any(o.decode("latin-1").lower() not in self.origins for o in origin):
+        if any(o.lower() not in self.origins for o in h.getlist("origin")):
             return _FOREIGN
-        site = h.get(b"sec-fetch-site", [b"none"])[-1]
-        if site == b"cross-site" or site == b"same-site" and not self.dev:
+        site = h.getlist("sec-fetch-site")[-1:]
+        if site == ["cross-site"] or site == ["same-site"] and not self.dev:
             # following a link to the app itself is fine; anything else from another site is not
-            if scope["method"] not in _SAFE or scope["path"].startswith("/api") or h.get(b"sec-fetch-mode", [b""])[-1] != b"navigate":
+            if scope["method"] not in _SAFE or scope["path"].startswith("/api") or h.getlist("sec-fetch-mode")[-1:] != ["navigate"]:
                 return _FOREIGN
         return None
 
@@ -68,7 +66,7 @@ class LocalOnly:
         async def tagged(msg: dict) -> None:
             if msg["type"] == "http.response.start":
                 headers = list(msg.get("headers", []))
-                html = any(k.lower() == b"content-type" and v.startswith(b"text/html") for k, v in headers)
+                html = Headers(raw=headers).get("content-type", "").startswith("text/html")
                 msg = {**msg, "headers": headers + _HEADERS + ([CSP] if html else [])}
             await send(msg)
         try:

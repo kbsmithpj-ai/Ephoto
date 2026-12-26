@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import queue
 import re
 import threading
-import time
 from collections import OrderedDict
 from concurrent.futures import Future
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
+
+from .thumbs import drop_oldest, files_in, total_size, write_file
 
 MB = 1024 * 1024
 _NAME = re.compile(r"-(\d+)x(\d+)\.f16$")
@@ -36,45 +40,32 @@ class PixelCache:
         self.memory_limit = _env_mb("EPHOTO_MEMORY_MB", 1200) if memory_bytes is None else memory_bytes
         self.disk_limit = _env_mb("EPHOTO_DISK_CACHE_MB", 12000) if disk_bytes is None else disk_bytes
         self._mem: OrderedDict[str, np.ndarray] = OrderedDict()
-        self._mem_bytes = 0
+        self._json: dict[str, dict] = {}
         self._lock = threading.Lock()
         self._flight: dict[str, Future] = {}
-        self._disk_total: int | None = None
+        self._disk_total: float | None = None
         self._disk_lock = threading.Lock()
-        self._writes: OrderedDict[str, np.ndarray] = OrderedDict()
-        self._write_wake = threading.Condition()
-        self._writer: threading.Thread | None = None
-        self._writing = False
-        self._epoch = 0
+        self._epoch = 0  # goes up when the cache is cleared
+        self._writes: queue.Queue[tuple[str, np.ndarray, int]] = queue.Queue()
+        threading.Thread(target=self._write_loop, name="pixel-writer", daemon=True).start()
 
     # ---- memory
     def peek(self, key: str) -> np.ndarray | None:
         with self._lock:
-            a = self._mem.get(key)
-            if a is not None:
+            if key in self._mem:
                 self._mem.move_to_end(key)
-            return a
+            return self._mem.get(key)
 
-    def _remember(self, key: str, a: np.ndarray) -> None:
-        with self._lock:
-            old = self._mem.pop(key, None)
-            if old is not None:
-                self._mem_bytes -= old.nbytes
-            self._mem[key] = a
-            self._mem_bytes += a.nbytes
-            while self._mem_bytes > self.memory_limit and len(self._mem) > 1:
-                _, gone = self._mem.popitem(last=False)
-                self._mem_bytes -= gone.nbytes
+    def _memory_bytes(self) -> int:
+        return sum(a.nbytes for a in self._mem.values())
 
     # ---- single flight
     def once(self, key: str, fn: Callable[[], Any]) -> Any:
         """Runs fn once even when several threads ask for the same key at the same time; all get its result or error."""
+        mine: Future = Future()
         with self._lock:
-            fut = self._flight.get(key)
-            mine = fut is None
-            if mine:
-                fut = self._flight[key] = Future()
-        if mine:
+            fut = self._flight.setdefault(key, mine)
+        if fut is mine:
             try:
                 tell, r = fut.set_result, fn()
             except BaseException as e:
@@ -96,10 +87,13 @@ class PixelCache:
             b = self._read(key) if store else None
             if b is None:
                 b = make()
-                b.flags.writeable = False
                 if store:
                     self._write_later(key, b)
-            self._remember(key, b)
+            b.flags.writeable = False
+            with self._lock:
+                self._mem[key] = b
+                while self._memory_bytes() > self.memory_limit and len(self._mem) > 1:
+                    self._mem.popitem(last=False)
             return b
         return self.once(key, work)
 
@@ -108,61 +102,35 @@ class PixelCache:
 
     # ---- disk
     def _find(self, key: str) -> Path | None:
-        d = cache_dir() / key[:2]
-        try:
-            with os.scandir(d) as it:
-                for e in it:
-                    if e.name.startswith(key + "-") and e.name.endswith(".f16"):
-                        return Path(e.path)
-        except OSError:
-            pass
-        return None
+        return next((cache_dir() / key[:2]).glob(f"{key}-*.f16"), None)
 
     def _read(self, key: str) -> np.ndarray | None:
         p = self._find(key)
         g = p and _NAME.search(p.name)
-        if not g:
-            return None
-        w, h = int(g.group(1)), int(g.group(2))
-        try:
-            a = np.fromfile(p, np.float16)
-            if a.size != w * h * 3:
-                p.unlink(missing_ok=True)
-                return None
-            os.utime(p)
-        except OSError:
-            return None
-        a = a.reshape(h, w, 3)
-        a.flags.writeable = False
-        return a
+        if g:
+            w, h = map(int, g.groups())
+            with suppress(OSError, ValueError):  # unreadable or cut short: the photo is decoded again, which replaces the file
+                a = np.fromfile(p, np.float16).reshape(h, w, 3)
+                os.utime(p)
+                return a
+        return None
 
     def _write_later(self, key: str, a: np.ndarray) -> None:
         if self.disk_limit <= 0:
             return
-        with self._write_wake:
-            self._writes[key] = a
-            while len(self._writes) > 8:  # a slow disk must not hold on to memory
-                self._writes.popitem(last=False)
-            if self._writer is None:
-                self._writer = threading.Thread(target=self._write_loop, name="pixel-writer", daemon=True)
-                self._writer.start()
-            self._write_wake.notify()
+        self._writes.put((key, a, self._epoch))
+        while self._writes.qsize() > 8:  # a slow disk must not hold on to memory
+            with suppress(queue.Empty):
+                self._writes.get_nowait()
+                self._writes.task_done()
 
     def _write_loop(self) -> None:
         while True:
-            with self._write_wake:
-                while not self._writes:
-                    self._writing = False
-                    self._write_wake.notify_all()
-                    self._write_wake.wait()
-                key, a = self._writes.popitem(last=False)
-                self._writing = True
-                epoch = self._epoch
-            try:
-                self._write(key, a, epoch)
-            except OSError:
-                pass  # full or read-only disk: the cache is optional
-            del a
+            item = self._writes.get()
+            with suppress(OSError):  # full or read-only disk: the cache is optional
+                self._write(*item)
+            del item
+            self._writes.task_done()
 
     def _write(self, key: str, a: np.ndarray, epoch: int) -> None:
         d = cache_dir() / key[:2]
@@ -170,103 +138,59 @@ class PixelCache:
         p = d / f"{key}-{a.shape[1]}x{a.shape[0]}.f16"
         tmp = p.with_suffix(f".{os.getpid()}.part")
         try:
-            with open(tmp, "wb") as f:
-                f.write(memoryview(np.ascontiguousarray(a)).cast("B"))
+            a.tofile(tmp)
             with self._disk_lock:
                 if epoch != self._epoch:
-                    tmp.unlink(missing_ok=True)
                     return
                 os.replace(tmp, p)
                 if self._disk_total is not None:
                     self._disk_total += a.nbytes
-        except OSError:
+        finally:
             tmp.unlink(missing_ok=True)
-            raise
         if self.disk_bytes() > self.disk_limit:
-            self._prune()
+            with self._disk_lock:
+                files = files_in(cache_dir())
+                pixels = [f for f in files if f[2].endswith(".f16")]
+                self._disk_total = drop_oldest(pixels, total_size(files), self.disk_limit * 0.9)
 
-    def flush(self, timeout: float = 30) -> None:
+    def flush(self) -> None:
         """Waits until pending disk writes are done."""
-        end = time.monotonic() + timeout
-        with self._write_wake:
-            while (self._writes or self._writing) and time.monotonic() < end:
-                self._write_wake.wait(0.05)
+        self._writes.join()
 
-    @staticmethod
-    def _files() -> list[tuple[float, int, str]]:
-        out = []
-        for root, _, names in os.walk(cache_dir()):
-            for n in names:
-                p = os.path.join(root, n)
-                try:
-                    s = os.stat(p)
-                except OSError:
-                    continue
-                if n.endswith(".part") and time.time() - s.st_mtime > 3600:
-                    Path(p).unlink(missing_ok=True)
-                    continue
-                out.append((s.st_mtime, s.st_size, p))
-        return out
-
-    def disk_bytes(self) -> int:
+    def disk_bytes(self) -> float:
         with self._disk_lock:
             if self._disk_total is None:
-                self._disk_total = sum(s for _, s, _ in self._files())
+                self._disk_total = total_size(files_in(cache_dir()))
             return self._disk_total
-
-    def _prune(self) -> None:
-        with self._disk_lock:
-            files = sorted(self._files())
-            total = sum(s for _, s, _ in files)
-            for _, size, p in files:  # oldest use first, down to 90 %
-                if total <= self.disk_limit * 0.9:
-                    break
-                if not p.endswith(".f16"):
-                    continue
-                try:
-                    os.unlink(p)
-                    total -= size
-                except OSError:
-                    pass
-            self._disk_total = total
 
     # ---- small JSON facts that belong to a file
     def read_json(self, key: str) -> dict | None:
-        try:
-            return json.loads((cache_dir() / key[:2] / f"{key}.json").read_text("utf-8"))
-        except (OSError, ValueError):
-            return None
+        """Shared: copy it before changing it."""
+        if key not in self._json:
+            if len(self._json) > 5000:
+                self._json.clear()
+            with suppress(OSError, ValueError):
+                self._json[key] = json.loads((cache_dir() / key[:2] / f"{key}.json").read_text("utf-8"))
+        return self._json.get(key)
 
     def write_json(self, key: str, value: dict) -> None:
-        if self.disk_limit <= 0:
-            return
-        try:
-            d = cache_dir() / key[:2]
-            d.mkdir(parents=True, exist_ok=True)
-            tmp = d / f"{key}.{threading.get_ident()}.part"
-            tmp.write_text(json.dumps(value), "utf-8")
-            os.replace(tmp, d / f"{key}.json")
-        except OSError:
-            pass
+        self._json[key] = value
+        if self.disk_limit > 0:
+            with suppress(OSError):
+                write_file(cache_dir() / key[:2] / f"{key}.json", json.dumps(value).encode())
 
     # ---- upkeep
     def stats(self) -> dict:
         with self._lock:
-            mem, n = self._mem_bytes, len(self._mem)
+            mem, n = self._memory_bytes(), len(self._mem)
         return {"cacheBytes": self.disk_bytes(), "cacheLimitBytes": self.disk_limit,
                 "memoryBytes": mem, "memoryLimitBytes": self.memory_limit, "memoryItems": n}
 
     def clear(self) -> None:
-        with self._write_wake:
-            self._writes.clear()
-            self._epoch += 1
+        self._json.clear()
         with self._lock:
             self._mem.clear()
-            self._mem_bytes = 0
         with self._disk_lock:
-            for _, _, p in self._files():
-                try:
-                    os.unlink(p)
-                except OSError:
-                    pass
+            self._epoch += 1
+            drop_oldest(files_in(cache_dir()), math.inf, 0)
             self._disk_total = None

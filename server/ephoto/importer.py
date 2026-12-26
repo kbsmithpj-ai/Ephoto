@@ -14,6 +14,7 @@ from collections import Counter, deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -45,7 +46,7 @@ def photo_record(raw: Any, path: str) -> dict:
 
     def num(k: str, kind: type) -> Any:
         try:
-            return None if m.get(k) is None else kind(m[k])
+            return kind(m.get(k))
         except (TypeError, ValueError):
             return None
     rec: dict[str, Any] = {"path": path, "isRaw": bool(m.get("isRaw")), "keywords": [str(k) for k in m.get("keywords") or []]}
@@ -80,8 +81,8 @@ def scan(paths: list[str], recursive: bool, backends: Backends, job: Job) -> Sca
         photos, sib = pair_up(names, backends.raw)
         for n in sorted(photos, key=str.casefold):
             p = os.path.join(folder, n)
-            if path_key(p) not in seen:
-                seen.add(path_key(p))
+            if (key := path_key(p)) not in seen:
+                seen.add(key)
                 found.files.append((p, os.path.join(folder, sib[n]) if n in sib else None))
 
     def walk(folder: str, top: bool) -> None:
@@ -116,7 +117,7 @@ def scan(paths: list[str], recursive: bool, backends: Backends, job: Job) -> Sca
 
 
 # ---- verified copy
-def _digest(path: str) -> str:
+def _digest(path: Path) -> str:
     h = hashlib.blake2b(digest_size=20)
     with open(path, "rb") as f:
         while chunk := f.read(_COPY_CHUNK):
@@ -125,7 +126,7 @@ def _digest(path: str) -> str:
 
 
 def place_without_overwriting(tmp: Path, final: Path) -> bool:
-    """Atomically gives tmp its final name. False when that name is taken."""
+    """Atomically gives tmp its final name. False when that name is taken. The name tmp may stay; the caller removes it."""
     try:
         os.link(tmp, final)
     except FileExistsError:
@@ -140,17 +141,14 @@ def place_without_overwriting(tmp: Path, final: Path) -> bool:
         except OSError:
             final.unlink(missing_ok=True)
             raise
-        return True
-    tmp.unlink()
     return True
 
 
 def numbered(name: str) -> Iterator[str]:
     """name, name-1, name-2 …"""
     stem, ext = os.path.splitext(name)
-    yield name
-    for n in range(1, 10_000):
-        yield f"{stem}-{n}{ext}"
+    for n in range(10_000):
+        yield f"{stem}-{n}{ext}" if n else name
 
 
 def verified_copy(src: str, folder: Path, name: str, job: Job) -> str:
@@ -171,17 +169,14 @@ def verified_copy(src: str, folder: Path, name: str, job: Job) -> str:
                 os.posix_fadvise(o.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
             st = os.fstat(i.fileno())
         want = h.hexdigest()
-        if _digest(str(tmp)) != want:
+        if _digest(tmp) != want:
             raise UserError(f"{name} didn’t copy correctly. Check the card and the destination drive.", 500)
         with suppress(OSError):
             # only the dates: a photo protected in the camera is "locked" on a Mac, and a locked copy could not get its name
             os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
         for n in numbered(name):
             final = folder / n
-            if final.exists():
-                if final.stat().st_size == tmp.stat().st_size and _digest(str(final)) == want:
-                    return str(final)
-            elif place_without_overwriting(tmp, final):
+            if place_without_overwriting(tmp, final) or final.exists() and final.stat().st_size == st.st_size and _digest(final) == want:
                 return str(final)
         raise UserError(f"There are too many files called {name} in {folder}.", 409)
     finally:
@@ -189,8 +184,8 @@ def verified_copy(src: str, folder: Path, name: str, job: Job) -> str:
 
 
 def dated_folder(dest: Path, taken: str | None, mtime: float) -> Path:
-    m = re.match(r"(\d{4})-(\d\d)-(\d\d)", taken or "")
-    day = f"{m[1]}-{m[2]}-{m[3]}" if m and m[1] != "0000" else dt.date.fromtimestamp(mtime).isoformat()
+    m = re.match(r"(?!0000)\d{4}-\d\d-\d\d", taken or "")
+    day = m[0] if m else dt.date.fromtimestamp(mtime).isoformat()
     return dest / day[:4] / day
 
 
@@ -302,9 +297,8 @@ class Importer:
 
         def take(new: tuple[dict, dict]) -> None:
             rec = new[0]
-            rec.update(importId=import_id, importedAt=now_iso(), keywords=list(dict.fromkeys([*rec["keywords"], *keywords])))
-            if copyright:
-                rec["copyright"] = copyright
+            rec.update(importId=import_id, importedAt=now_iso(), keywords=list(dict.fromkeys([*rec["keywords"], *keywords])),
+                       copyright=copyright or rec["copyright"])
             batch.append(new)
 
         def flush() -> None:
@@ -320,13 +314,12 @@ class Importer:
         todo = iter(files)
         try:
             while True:
-                while len(queue) < WORKERS * 3 and (nxt := next(todo, None)) is not None:
+                for nxt in islice(todo, WORKERS * 3 - len(queue)):
                     queue.append((*nxt, pool.submit(self.bring_in, *nxt, dest_dir, claimed, lock, job)))
                 if not queue:
                     break
                 path, sib, fut = queue.popleft()
                 what, val = fut.result()
-                n["done"] += 1
                 n["siblings"] += sib is not None and what != "failed"
                 if what == "new":
                     take(val)
@@ -337,14 +330,12 @@ class Importer:
                     self.announce(val)
                 if len(batch) >= 50 or batch and time.monotonic() - last_flush > 0.3:
                     flush()
-                job.update(done=n["done"], message=os.path.basename(path))
+                job.update(done=job.done + 1, message=os.path.basename(path))
         finally:
-            for *_, f in queue:
-                f.cancel()
             pool.shutdown(wait=True, cancel_futures=True)
             # files finished while we were stopping are already on disk: keep them
             for _, _, f in queue:
-                if f.done() and not f.cancelled() and f.exception() is None and f.result()[0] == "new":
+                if not f.cancelled() and not f.exception() and f.result()[0] == "new":
                     take(f.result()[1])
             flush()
             job.message = self._summary(n, failures, found, mode)
@@ -381,9 +372,8 @@ class Importer:
             for path, _ in files:
                 with suppress(OSError):
                     size = os.path.getsize(path)
-                    if only_new and (same := self.catalog.find_hash(quick_hash(path, size))) and not self._to_relink(same, path):
-                        continue
-                    total += size
+                    if not only_new or not (same := self.catalog.find_hash(quick_hash(path, size))) or self._to_relink(same, path):
+                        total += size
             return total
         free = shutil.disk_usage(dest).free
         # reading every file takes a while, so photos from earlier imports still on the card are only looked for when it matters
@@ -421,30 +411,20 @@ class Importer:
 
 
 # ---- finding moved files
-def _split(p: str) -> list[str]:
-    return re.split(r"[\\/]", p)
-
-
 def relink_siblings(catalog: Catalog, old_path: str, new_path: str) -> list[dict]:
     """After one missing photo is located, finds the others that moved with it: same folder change, same name, same content."""
-    a, b = _split(os.path.dirname(old_path)), _split(os.path.dirname(new_path))
-    while a and b and a[-1] == b[-1]:
-        a.pop()
-        b.pop()
-    old_root, changed = "/".join(a), []
+    old, new = os.path.dirname(old_path), os.path.dirname(new_path)
+    while os.path.basename(old) and os.path.basename(old) == os.path.basename(new):
+        old, new = os.path.dirname(old), os.path.dirname(new)
+    old, new, changed = os.path.join(old, ""), os.path.join(new, ""), []
     for p in catalog.photos():
-        if p["masterId"]:
+        if p["masterId"] or not p["path"].startswith(old) or os.path.exists(p["path"]):
             continue
-        parts = _split(p["path"])
-        if "/".join(parts[: len(a)]) != old_root or len(parts) <= len(a) or os.path.exists(p["path"]):
-            continue
-        cand = os.path.join(os.sep.join(b) or os.sep, *parts[len(a):])
-        try:
+        cand = new + p["path"][len(old):]
+        with suppress(OSError, UserError):
             st = os.stat(cand)
             h = quick_hash(cand, st.st_size)
             if h == catalog.private(p["id"])["content_hash"]:
                 changed += catalog.relink(p["id"], cand, **file_facts(st, h))
-        except (OSError, UserError):
-            continue
     return changed
 

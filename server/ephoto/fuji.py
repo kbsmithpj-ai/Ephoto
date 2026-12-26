@@ -10,6 +10,7 @@ import os
 import re
 import struct
 from collections.abc import Iterator
+from contextlib import suppress
 from dataclasses import dataclass, field
 from html import unescape
 from typing import Any
@@ -93,12 +94,7 @@ def _read_exif(m: Meta, buf, base: int, end: int | None = None) -> None:
     t = Tiff(buf, base, end)
     m.ifd0 = t.ifd(t.first)
     m.exif_block = (base, t.end - base)
-    ptr = m.ifd0.get(0x8769)
-    if isinstance(ptr, int):
-        m.exif = t.ifd(ptr, limit=1 << 20)
-    ptr = m.ifd0.get(0x8825)
-    if isinstance(ptr, int):
-        m.gps = t.ifd(ptr)
+    m.exif, m.gps = (t.ifd(at, limit=1 << 20) if isinstance(at := m.ifd0.get(tag), int) else {} for tag in (0x8769, 0x8825))
     mk = m.exif.pop(0x927C, None)
     if isinstance(mk, bytes) and mk[:8] == b"FUJIFILM":
         # a little-endian TIFF block but for its first 8 bytes; offsets count from the start of the note
@@ -126,10 +122,8 @@ def _walk_jpeg(m: Meta, buf, start: int, end: int) -> None:
         d = p + 4
         if mk == 0xE1:
             if bytes(buf[d:d + 6]) == b"Exif\0\0" and not m.exif_block:
-                try:
+                with suppress(ValueError, struct.error):
                     _read_exif(m, buf, d + 6, min(p + 2 + ln, end))
-                except (ValueError, struct.error):
-                    pass
             elif bytes(buf[d:d + 28]) == b"http://ns.adobe.com/xap/1.0/":
                 m.xmp = bytes(buf[d + 29:p + 2 + ln]).decode("utf-8", "ignore")
         elif 0xC0 <= mk <= 0xCF and mk not in (0xC4, 0xC8, 0xCC):
@@ -155,33 +149,32 @@ def _read_raf(m: Meta, buf) -> None:
             m.raf[tag] = bytes(buf[p + 4:p + 4 + sz])
             p += 4 + sz
     if co and co + 8 <= len(buf):
-        try:
-            t = Tiff(buf, co)
-            d = t.ifd(t.first)
-            sub = _num(d.get(0xF000))
-            m.fuji = d if sub is None else t.ifd(int(sub))
-        except (ValueError, struct.error):
-            pass
+        t = Tiff(buf, co)
+        d = t.ifd(t.first)
+        sub = _num(d.get(0xF000))
+        m.fuji = d if sub is None else t.ifd(int(sub))
+
+
+def parse(buf) -> Meta:
+    """Tags of a file in memory. Missing or odd parts are left empty."""
+    m = Meta()
+    with suppress(ValueError, struct.error, IndexError):
+        if buf[:15] == b"FUJIFILMCCD-RAW":
+            _read_raf(m, buf)
+        elif buf[:2] == b"\xff\xd8":
+            _walk_jpeg(m, buf, 0, len(buf))
+        elif buf[:2] in (b"II", b"MM"):
+            _read_exif(m, buf, 0)
+    return m
 
 
 def load_meta(path: str) -> Meta:
-    """Tags of any supported file. Missing or odd parts are left empty; only I/O errors raise."""
-    m = Meta()
+    """Tags of any supported file. Only I/O errors raise."""
     with open(path, "rb") as f:
         if os.fstat(f.fileno()).st_size < 16:
-            return m
+            return Meta()
         with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:
-            head = buf[:16]
-            try:
-                if head[:15] == b"FUJIFILMCCD-RAW":
-                    _read_raf(m, buf)
-                elif head[:2] == b"\xff\xd8":
-                    _walk_jpeg(m, buf, 0, len(buf))
-                elif head[:2] in (b"II", b"MM"):
-                    _read_exif(m, buf, 0)
-            except (ValueError, struct.error, IndexError):
-                pass
-    return m
+            return parse(buf)
 
 
 # ------------------------------------------------------------------ Fujifilm specifics
@@ -220,9 +213,8 @@ def film_simulation(m: Meta) -> str | None:
 
 def dynamic_range(m: Meta) -> int | None:
     """100, 200 or 400 as used for the exposure; None when not recorded."""
-    for tag in (0x1403, 0x140B):  # chosen by hand, chosen by the camera
-        v = m.maker.get(tag)
-        if isinstance(v, int) and v in (100, 200, 400, 800):
+    for v in (m.maker.get(0x1403), m.maker.get(0x140B)):  # chosen by hand, chosen by the camera
+        if v in (100, 200, 400, 800):
             return min(v, 400)
     return 100 if m.maker else None
 

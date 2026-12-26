@@ -7,15 +7,13 @@ tone. Edges, leaves, ripples and features fail that in some direction, or drown 
 Everything is measured once; each spot carries the lowest sensitivity at which it is accepted, so
 moving the slider only filters.
 """
-from __future__ import annotations
-
 from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
 
 from . import masks
-from ._img import LRU, LUMA, area, bbox, blur, dilate, enc, resize_long
+from ._img import LRU, LUMA, area, bbox, blur, close, dilate, enc, resize_long
 
 LONG = 1920          # dust and specks
 FACE = 640           # faces are examined at about this width
@@ -55,16 +53,17 @@ class _Scale:
 
 
 def _peaks(S, base, mult, sign=1, border=0, limit=1500):
-    """Local maxima in place and size: columns scale, y, x (full pixels), response, local level, y, x (cells); and their radii."""
+    """Local maxima in place and size: columns scale, y, x (full pixels), response, local level, y, x (cells); their radii;
+    and what the response has to exceed at a sensitivity: base(s), or mult(s) times the local level."""
     def local(s):
         R = sign * s.r
         D = dilate(R, 3)
-        m = (R > base) & (R >= D)
+        m = (R > base(1)) & (R >= D)
         b = max(1, -(-border // s.k))
         m[:b] = m[-b:] = m[:, :b] = m[:, -b:] = False
         ys, xs = np.nonzero(m)
         v, lv = R[ys, xs], s.level[ys, xs]
-        keep = v > mult * lv
+        keep = v > mult(1) * lv
         if s.ok is not None:
             keep &= s.ok[ys, xs] > 0.5
         return D, *(a[keep] for a in (ys, xs, v, lv))
@@ -79,8 +78,9 @@ def _peaks(S, base, mult, sign=1, border=0, limit=1500):
                 keep &= v >= 0.98 * d[np.minimum((y / k).astype(int), d.shape[0] - 1), np.minimum((x / k).astype(int), d.shape[1] - 1)]
         out.append(np.stack([np.full(len(v), i), y, x, v, lv, ys, xs], 1)[keep])
     a = np.concatenate(out)
-    a = a[np.argsort(-a[:, 3] / np.maximum(base, mult * a[:, 4]))][:limit]
-    return a, 1.4 * np.array([s.sg for s in S])[a[:, 0].astype(int)]
+    bar = lambda s: np.maximum(base(s), mult(s) * a[:, 4])
+    a = a[np.argsort(-a[:, 3] / bar(1))][:limit]
+    return a, 1.4 * np.array([s.sg for s in S])[a[:, 0].astype(int)], bar
 
 
 def _round(S, c, sign=1):
@@ -88,7 +88,7 @@ def _round(S, c, sign=1):
     out = np.zeros(len(c))
     for j, (i, y, x) in enumerate(c[:, [0, 5, 6]].astype(int)):
         r = S[i].r
-        d = max(1, int(round(S[i].sg / S[i].k)))
+        d = max(1, round(S[i].sg / S[i].k))
         h, w = r.shape
         if not (d <= y < h - d and d <= x < w - d):
             continue
@@ -131,33 +131,17 @@ class _Look:
         fit = P.mean(1).var(1) / np.maximum(P.reshape(len(P), -1).var(1), 1e-9)
         self.fit = fit + 0.3 * (np.minimum(prof[:, 2], 1) - 0.85) - 0.1 * np.hypot(bx, by) / c
 
-    def extent(self, level=0.16):
-        """Radius (in units of r) where the mark has faded to `level`, kept within reason."""
-        prof = self.prof
-        below = prof < level
-        below[:, 0] = False
-        i = np.where(below.any(1), below.argmax(1), len(_RAD) - 1)
-        j = np.arange(len(prof))
-        a, b = prof[j, i - 1], prof[j, i]
-        t = np.clip((a - level) / np.maximum(a - b, 1e-3), 0, 1)
-        return np.clip(_RAD[i - 1] + t * (_RAD[i] - _RAD[i - 1]), 1.0, 2.6)
-
-
-def _lowest(gate, n):
-    """Lowest sensitivity 0..100 from which `gate(s in 0..1)` holds all the way up; 101 = never."""
-    out = np.full(n, 101)
-    still = np.ones(n, bool)
-    for q in range(100, -1, -1):
-        still &= gate(q / 100)
-        if not still.any():
-            break
-        out[still] = q
-    return out
-
 
 def _collect(c, r0, look, gate, score, kind, grow, extra, red=None):
-    low = _lowest(gate, len(c))
-    r = look.extent() * r0 * grow + extra
+    # lowest sensitivity 0..100 from which `gate(s in 0..1)` holds all the way up; 101 = never
+    low = 101 - np.logical_and.accumulate([gate(q / 100) for q in range(100, -1, -1)]).sum(0)
+    # radius (in units of r0) where the mark has faded to 0.16, kept within reason
+    below = look.prof < 0.16
+    below[:, 0], below[:, -1] = False, True
+    i, j = below.argmax(1), np.arange(len(c))
+    a, b = look.prof[j, i - 1], look.prof[j, i]
+    t = np.clip((a - 0.16) / np.maximum(a - b, 1e-3), 0, 1)
+    r = np.clip(_RAD[i - 1] + t * (_RAD[i] - _RAD[i - 1]), 1.0, 2.6) * r0 * grow + extra
     return [{"x": float(c[i, 2]), "y": float(c[i, 1]), "r": float(r[i]), "score": float(np.clip(score[i], 0, 1)), "kind": kind, "min": int(low[i]),
              "red": 0.0 if red is None else float(red[i])} for i in np.nonzero(low <= 100)[0]]
 
@@ -208,9 +192,8 @@ def _skin(Y, red, skin, zones, near, face_w):
     # a dark or very red mark is not skin-coloured itself: close such holes, but not wide ones like hair
     q = 4
     small = area(skin, max(1, W // q), max(1, H // q))
-    k = int(np.clip(0.09 * face_w / q, 3, 21)) | 1
-    m = cv2.morphologyEx((small > 0.5).astype(np.uint8), cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
-    allow = (cv2.resize(m.astype(np.float32), (W, H)) > 0.6) & ~zones
+    m = close((small > 0.5).astype(np.float32), int(np.clip(0.09 * face_w / q, 3, 21)) | 1)
+    allow = (cv2.resize(m, (W, H)) > 0.6) & ~zones
     b = bbox(allow)
     if b is None:
         return []
@@ -230,19 +213,19 @@ def _skin(Y, red, skin, zones, near, face_w):
         lo = lambda k: max(0, int(min(f[k] for f in sure) - g))
         hi = lambda k: int(max(f[k] for f in sure) + g)
         part = np.s_[lo("y"):hi("y"), lo("x"):hi("x")]
-        M2, Y2, red2 = M[part].copy(), Y[part].copy(), red[part].copy()
+        planes = [A[part].copy() for A in (M, Y, red)]
         _move(sure, -part[1].start, -part[0].start)
         for f in sure:
             r = f["r"]
             a, b, c, d = max(0, int(f["y"] - 2.2 * r)), int(f["y"] + 2.2 * r) + 2, max(0, int(f["x"] - 2.2 * r)), int(f["x"] + 2.2 * r) + 2
-            for A in (M2, Y2, red2):
+            for A in planes:
                 p = A[a:b, c:d]
                 yy, xx = np.mgrid[a:a + p.shape[0], c:c + p.shape[1]]
                 dd = np.hypot(xx - f["x"], yy - f["y"]) / r
                 rim = (dd > 1.0) & (dd < 1.6)
                 if rim.any():
                     p += np.clip((1.12 - dd) / 0.2, 0, 1) * (np.median(p[rim]) - p)
-        more = _skin_pass(M2, Y2, red2, skin[part], near[part], allow[part], sig, face_w)
+        more = _skin_pass(*planes, skin[part], near[part], allow[part], sig, face_w)
         for f in more:      # what is left right beside a found mark is mostly its rim or the fold it sits in
             if f["red"] < 0.2 and any(np.hypot(f["x"] - q["x"], f["y"] - q["y"]) < 1.9 * (q["r"] + 0.5 * f["r"]) for q in sure):
                 f["min"] += 25
@@ -262,10 +245,9 @@ def _skin_pass(M, Y, red, skin, near, allow, sig, face_w):
     base = lambda s: 0.085 * (1 - s) ** 1.5 + 0.022
     mult = lambda s: 4.6 - 2.2 * s
     S = list(_grid.map(lambda sg: _Scale(M, sg, allow), sig))
-    c, r0 = _peaks(S, base(1), mult(1))
+    c, r0, bar = _peaks(S, base, mult)
     if not len(c):
         return []
-    bar = lambda s: np.maximum(base(s), mult(s) * c[:, 4])
     P = _polar([M, Y, red, skin, near], c, r0)
     v = _Look(P[..., 0])
     inside, outside = lambda ch: P[:, :, :3, ch].mean((1, 2)), lambda ch: np.median(P[:, :, 6:8, ch].mean(2), 1)
@@ -296,10 +278,9 @@ def _dust(Y, C, S, sky):
     use = [s for s in S if s.sg > 0.0007 * L]
     base = lambda s: 0.05 * (1 - s) ** 1.3 + 0.010
     mult = lambda s: 6.5 - 3.0 * s
-    c, r0 = _peaks(use, base(1), mult(1), border=max(3, int(0.002 * L)), limit=800)
+    c, r0, bar = _peaks(use, base, mult, 1, max(3, int(0.002 * L)), 800)
     if not len(c):
         return []
-    bar = lambda s: np.maximum(base(s), mult(s) * c[:, 4])
     P = _polar([Y, *C, sky], c, r0)
     v = _Look(P[..., 0])
     # dust is a shadow on the sensor: it dims all colours alike, softly, and never by much
@@ -322,10 +303,9 @@ def _specks(Y, S, sign):
     use = [s for s in S if s.sg < 0.0047 * L]
     base = lambda s: 0.22 * (1 - s) ** 1.2 + 0.04
     mult = lambda s: 11 - 5 * s
-    c, r0 = _peaks(use, base(1), mult(1), sign, max(3, int(0.004 * L)), 800)
+    c, r0, bar = _peaks(use, base, mult, sign, max(3, int(0.004 * L)), 800)
     if not len(c):
         return []
-    bar = lambda s: np.maximum(base(s), mult(s) * c[:, 4])
     Z = sign * Y
     v = _Look(_polar([Z], c, r0)[..., 0])
     wide = _polar([Z], c, 2.2 * r0, np.linspace(0, 2 * np.pi, 48, endpoint=False))[..., 0]
@@ -350,59 +330,51 @@ def _shift(found, k):
 
 def _find(key, get_linear, scope):
     full = get_linear("preview")
-    want_skin, want_dust = scope in ("skin", "all"), scope in ("dust", "all")
-    f_skin = _pool.submit(masks.ai_mask, key, get_linear, {}, "skin") if want_skin else None
-    f_sky = _pool.submit(masks.ai_mask, key, get_linear, {}, "sky") if want_dust else None
-    if want_dust:
-        lin = resize_long(full, LONG)
-        H, W = lin.shape[:2]
+    mask = lambda kind: _pool.submit(masks.ai_mask, key, get_linear, {}, kind)
+    f_skin, f_sky = scope != "dust" and mask("skin"), scope != "skin" and mask("sky")
+    out, rest = [], []
+    if f_sky:
+        E = enc(resize_long(full, LONG))
+        H, W = E.shape[:2]
         L = max(H, W)
-        E = enc(lin)
         Y = E @ LUMA
         S = list(_grid.map(lambda sg: _Scale(Y, sg), _sigmas(0.0006 * L, 0.0085 * L)))
-    out, rest = [], []
-    avoid = np.zeros((1, 1), bool)       # where dust and specks are not looked for
-    if want_skin:
+        C = [E[..., 0] - E[..., 1], E[..., 2] - E[..., 1]]
+        m, conf = f_sky.result()
+        sky = cv2.resize(m.astype(np.float32) / 255, (W, H)) if conf > 0.4 else np.zeros((H, W), np.float32)
+        rest = _shift(_dust(Y, C, S, sky), 1.0 if scope == "dust" else 0.85)
+        if scope == "all":
+            rest += _specks(Y, S, 1) + _specks(Y, S, -1)
+        for q in rest:
+            q["x"], q["y"], q["r"] = (q["x"] + 0.5) / W, (q["y"] + 0.5) / H, q["r"] / L
+    if f_skin:
         m, conf = f_skin.result()
         fs = masks.faces(key, get_linear)
-        avoid = np.zeros(m.shape, bool)
         if conf > 0.5 or (scope == "skin" and (m > 127).mean() > 0.004):
             zones, near = np.zeros((2, *m.shape), bool)
             for f in fs:
-                (x0, y0, x1, y1), z, n, _ = masks.feature_zones(f, m.shape)
-                zones[y0:y1, x0:x1] |= z
-                near[y0:y1, x0:x1] |= n
+                at, z, n, _ = masks.feature_zones(f, m.shape)
+                zones[at] |= z
+                near[at] |= n
             fw = max((f["box"][2] - f["box"][0] for f in fs), default=0.25 * m.shape[1]) / m.shape[1]
-            out += _shift(_skin_at(full, m, zones, near, fw), 1.0 if conf > 0.5 else 0.7)
-            if conf > 0.5:
-                avoid |= dilate(m > 76, 9)
+            out = _shift(_skin_at(full, m, zones, near, fw), 1.0 if conf > 0.5 else 0.7)
+        avoid = dilate(m > 76, 9) if conf > 0.5 else np.zeros(m.shape, bool)       # where dust and specks are not looked for
         for f in fs:
             b = f["box"]
             g = 0.25 * (b[2] - b[0])
             avoid[max(0, int(b[1] - g)):int(b[3] + g), max(0, int(b[0] - g)):int(b[2] + g)] = True
-    if want_dust:
-        C = [E[..., 0] - E[..., 1], E[..., 2] - E[..., 1]]
-        m, conf = f_sky.result()
-        sky = cv2.resize(m.astype(np.float32) / 255, (W, H)) if conf > 0.4 else np.zeros((H, W), np.float32)
-        rest += _shift(_dust(Y, C, S, sky), 1.0 if scope == "dust" else 0.85)
-    if scope == "all":
-        rest += _specks(Y, S, 1) + _specks(Y, S, -1)
-    for q in rest:
-        q["x"], q["y"], q["r"] = (q["x"] + 0.5) / W, (q["y"] + 0.5) / H, q["r"] / L
-    h, w = avoid.shape
-    rest = [q for q in rest if not avoid[min(h - 1, int(q["y"] * h)), min(w - 1, int(q["x"] * w))]]
+        h, w = avoid.shape
+        rest = [q for q in rest if not avoid[min(h - 1, int(q["y"] * h)), min(w - 1, int(q["x"] * w))]]
     h, w = full.shape[:2]
-    return [{**{k: float(q[k]) for k in ("x", "y", "r")}, "score": round(q["score"], 3), "kind": q["kind"], "minSensitivity": q["min"]}
+    return [{**{k: q[k] for k in ("x", "y", "r", "kind")}, "score": round(q["score"], 3), "minSensitivity": q["min"]}
             for q in _nms(out + rest, w / max(h, w), h / max(h, w))[:LIMIT]]
 
 
 def find_blemishes(key, get_linear, scope, sensitivity, region=None):
-    """Spots at this sensitivity. Each has minSensitivity (0..100): asking for less than that leaves it out."""
-    def search():
-        found = _find(key, get_linear, scope)
-        return found, 200 + 140 * len(found)
-    out = [dict(q) for q in _cache.once((key, scope), search) if q["minSensitivity"] <= float(sensitivity)]
+    """Spots at this sensitivity. Each has minSensitivity (0..100): asking for less than that leaves it out.
+    They are the cached ones, so they are only for reading."""
+    out = [q for q in _cache.once((key, scope), lambda: _find(key, get_linear, scope)) if q["minSensitivity"] <= sensitivity]
     if region is not None:
-        x, y, w, h = (region[k] for k in ("x", "y", "w", "h"))
+        x, y, w, h = (region[k] for k in "xywh")
         out = [q for q in out if x <= q["x"] <= x + w and y <= q["y"] <= y + h]
     return out
