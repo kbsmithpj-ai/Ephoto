@@ -1,0 +1,34 @@
+name: Final
+on: { push: { branches: ['claude/mac-app-ci'], paths: ['.github/workflows/final.yml'] } }
+permissions: { contents: write }
+jobs:
+  app:
+    strategy: { fail-fast: false, matrix: { os: [macos-latest, macos-15, macos-15-intel] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: 769c53db0f244250f62129ae8b7aa9f3f07899fb, fetch-depth: 0 }
+      - run: mac/build.sh
+      - uses: actions/cache/restore@v4
+        with: { path: samples, key: raf-xt3-1, enableCrossOsArchive: true }
+      - run: PATH=/usr/bin:/bin:/usr/sbin:/sbin mac/test.sh
+      - name: server tests
+        run: |
+          PY="$HOME/Library/Application Support/Ephoto/.venv/bin/python"
+          curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null 2>&1; "$HOME/.local/bin/uv" pip install -q --python "$PY" pytest httpx
+          "$PY" -c "import rawpy,sys,platform;print('::notice::',platform.machine(),sys.version.split()[0],'rawpy',rawpy.__version__)"
+          cd server; "$PY" -m pytest -q --tb=short > ../t.log 2>&1 || true; echo "::notice::tests: $(grep -E '^(FAILED|ERROR|E  )|passed|failed' ../t.log | head -30 | tr '\n' ';')"
+      - name: time old against new, with the app's own Python
+        run: |
+          git worktree add -q ../base a297221e972e2cc7925593393c23c64e53fa312c
+          git fetch -q origin claude/mac-app-ci; git show FETCH_HEAD:ci-bench/mac.py > ../mac.py
+          PY="$HOME/Library/Application Support/Ephoto/.venv/bin/python"
+          for i in 1 2 3; do for d in ../base .; do echo "::notice::$d $("$PY" ../mac.py $d/server samples/X-T3_compressed.RAF samples/X-T3_uncompressed.RAF 2>&1 | tail -1)"; done; done
+      - if: always()
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          for f in dist/Ephoto-mac.zip *.png; do [ -f "$f" ] || continue
+            python3 -c "import base64,json,sys;json.dump({'content':base64.b64encode(open(sys.argv[1],'rb').read()).decode(),'encoding':'base64'},open('b.json','w'))" "$f"
+            echo "::notice::blob $f $(gh api repos/$GITHUB_REPOSITORY/git/blobs --input b.json -q .sha)"
+          done
