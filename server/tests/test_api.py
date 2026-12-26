@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import socket
 import struct
 import sys
 import threading
@@ -283,14 +284,16 @@ def test_events_and_disconnects_on_a_real_server(tmp_path, b):
     import httpx
     import uvicorn
     make_photo(tmp_path / "pics/a.RAF", 1)
-    app = create_app(tmp_path / "home", 18734, backends=b)
-    server = uvicorn.Server(uvicorn.Config(app, port=18734, log_level="error"))
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    app = create_app(tmp_path / "home", port, backends=b)
+    server = uvicorn.Server(uvicorn.Config(app, port=port, log_level="error"))
     t = threading.Thread(target=server.run)
     t.start()
     while not server.started:
-        assert t.is_alive(), "port 18734 is taken"
+        assert t.is_alive(), f"port {port} is taken"
         time.sleep(0.01)
-    base = "http://127.0.0.1:18734/api"
+    base = f"http://127.0.0.1:{port}/api"
     got = []
 
     def listen():

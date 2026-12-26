@@ -8,6 +8,7 @@ import rawpy
 
 from _imaging import XYZ_TO_CAM, sample
 from ephoto import fuji, raw, xtrans
+from ephoto.jobs import UserError
 
 PATTERN = np.array([[1, 1, 0, 1, 1, 2], [1, 1, 2, 1, 1, 0], [2, 0, 1, 0, 2, 1], [1, 1, 2, 1, 1, 0], [1, 1, 0, 1, 1, 2], [0, 2, 1, 2, 0, 1]], np.uint8)
 WB, BLACK = np.array([1.9, 1.0, 1.6]), np.full(3, 1000.0)
@@ -37,12 +38,18 @@ def test_columns_unpack_like_the_whole_file(pool):
         assert np.array_equal(first.raw_pattern, whole.raw_pattern) and first.black_level_per_channel == whole.black_level_per_channel
 
 
-def test_other_files_are_left_to_libraw(pool, tmp_path):
+def test_other_files_are_left_to_libraw(pool):
     p = sample("X-T3_uncompressed.RAF")
     assert xtrans.unpack(p, fuji.load_meta(p).fuji[0xF007], pool) is None
+
+
+@pytest.mark.parametrize("part", [0.5, 0.999])
+def test_a_file_cut_short_gives_a_plain_message(tmp_path, part):
     data = open(sample("X-T3_compressed.RAF"), "rb").read()
-    (tmp_path / "cut.raf").write_bytes(data[:len(data) // 2])
-    assert xtrans.unpack(str(tmp_path / "cut.raf"), fuji.load_meta(sample("X-T3_compressed.RAF")).fuji[0xF007], pool) is None
+    (tmp_path / "cut.raf").write_bytes(data[:int(len(data) * part)])
+    for level in ("preview", "full"):
+        with pytest.raises(UserError, match="incomplete"):
+            raw.linear(str(tmp_path / "cut.raf"), level)
 
 
 @pytest.mark.parametrize("h,w", [(1100, 1303), (960, 1200), (520, 1206)])

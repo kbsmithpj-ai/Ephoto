@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from _server_fakes import fakes, make_photo
 
-from ephoto.importer import dated_folder, scan, verified_copy
+from ephoto.importer import dated_folder, relink_siblings, scan, verified_copy
 from ephoto.jobs import Job, UserError
 from ephoto.services import Services
 
@@ -278,3 +278,18 @@ def test_upload_under_the_name_of_a_deleted_one(s, tmp_path):
     assert second["id"] != first["id"] and second["fileName"] == "x-1.RAF"
     back = s.importer.adopt_upload(Path(make_photo(up / ".c.part", 1)), "x.RAF", "i")
     assert back["id"] == first["id"]
+
+
+@pytest.mark.parametrize("root,sep", [("/Volumes/Card", "/"), ("D:\\Photos", "\\"), ("\\\\nas\\photos", "\\")])
+def test_neighbours_are_found_in_a_catalog_from_another_kind_of_computer(s, tmp_path, root, sep):
+    new = tmp_path / "new"
+    for i, n in enumerate(("2024/a.RAF", "2024/b.RAF", "2025/c.RAF")):
+        make_photo(new / n, i)
+    run(s, new)
+    c, found = s.catalog, {p["fileName"]: p for p in s.catalog.photos()}
+    old = {n: sep.join([root, p["path"][-10:-6], n]) for n, p in found.items()}
+    for n, p in found.items():
+        c.update(p["id"], path=old[n], path_key=old[n], missing=True)
+    c.relink(found["a.RAF"]["id"], str(new / "2024/a.RAF"))
+    relink_siblings(c, old["a.RAF"], str(new / "2024/a.RAF"))
+    assert {p["path"] for p in c.photos()} == {p["path"] for p in found.values()} and not any(p["missing"] for p in c.photos())

@@ -9,6 +9,7 @@ from PIL import Image
 
 from _imaging import XYZ_TO_CAM, quadrants, sample, temp_tint_to_mul, write_dng, write_jpeg
 from ephoto import color, encode, raw
+from ephoto.cache import cache_dir
 
 
 @pytest.fixture(autouse=True)
@@ -143,6 +144,18 @@ def test_cache_limits(tmp_path):
     assert c.disk_bytes() <= 5000
     assert c.get("05key", mk(99))[0, 0, 0] == 5
     c.clear()
+
+
+def test_clearing_drops_waiting_writes():
+    c, gate = raw.PixelCache(), threading.Event()
+    write = c._write
+    c._write = lambda *a: (gate.wait(10), write(*a))
+    for i in range(4):
+        c.get(f"{i:02d}key", lambda: np.ones((10, 20, 3), np.float16))
+    c.clear()
+    gate.set()
+    c.flush()
+    assert not list(cache_dir().glob("*"))
 
 
 def test_errors_reach_every_waiter(tmp_path):

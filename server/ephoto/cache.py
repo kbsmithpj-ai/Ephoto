@@ -133,6 +133,8 @@ class PixelCache:
             self._writes.task_done()
 
     def _write(self, key: str, a: np.ndarray, epoch: int) -> None:
+        if epoch != self._epoch:  # cleared while it waited: don't keep the disk busy for nothing
+            return
         d = cache_dir() / key[:2]
         d.mkdir(parents=True, exist_ok=True)
         p = d / f"{key}-{a.shape[1]}x{a.shape[0]}.f16"

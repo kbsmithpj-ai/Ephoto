@@ -157,7 +157,8 @@ def main(argv: list[str] | None = None) -> int:
             super().handle_exit(sig, frame)
 
     server = Server(uvicorn.Config(app, log_level="warning", access_log=False, server_header=False, ws="none",
-                                   timeout_keep_alive=60, timeout_graceful_shutdown=5))
+                                   # Safari can lose a save sent just as an idle connection is closed, so don't close them
+                                   timeout_keep_alive=86400, timeout_graceful_shutdown=5))
 
     def ready() -> None:
         while not server.started:

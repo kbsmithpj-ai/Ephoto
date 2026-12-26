@@ -49,7 +49,7 @@ try {
   const errors = []
   const newPage = async () => {
     const p = await browser.newPage({ viewport: { width: 1440, height: 900 } }); p.setDefaultTimeout(process.env.CI ? 45000 : 15000) // machines without a graphics chip draw on the processor
-    p.on('pageerror', (e) => errors.push(e.message)); p.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()) }); return p
+    p.on('pageerror', (e) => errors.push(e.message)); p.on('console', (m) => { if (m.type() === 'error') errors.push(`${m.text()} ${m.location().url} after "${lines.at(-1)}"`) }); return p
   }
   page = await newPage()
   const shot = (name) => page.screenshot({ path: path.join(out, name + '.png') })

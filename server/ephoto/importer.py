@@ -5,7 +5,9 @@ import datetime as dt
 import errno
 import hashlib
 import logging
+import ntpath
 import os
+import posixpath
 import re
 import shutil
 import threading
@@ -413,14 +415,15 @@ class Importer:
 # ---- finding moved files
 def relink_siblings(catalog: Catalog, old_path: str, new_path: str) -> list[dict]:
     """After one missing photo is located, finds the others that moved with it: same folder change, same name, same content."""
-    old, new = os.path.dirname(old_path), os.path.dirname(new_path)
-    while os.path.basename(old) and os.path.basename(old) == os.path.basename(new):
-        old, new = os.path.dirname(old), os.path.dirname(new)
-    old, new, changed = os.path.join(old, ""), os.path.join(new, ""), []
+    was = posixpath if old_path.startswith("/") else ntpath  # the catalog may come from another kind of computer
+    old, new = was.dirname(old_path), os.path.dirname(new_path)
+    while was.basename(old) and was.basename(old) == os.path.basename(new):
+        old, new = was.dirname(old), os.path.dirname(new)
+    old, new, changed = was.join(old, ""), os.path.join(new, ""), []
     for p in catalog.photos():
         if p["masterId"] or not p["path"].startswith(old) or os.path.exists(p["path"]):
             continue
-        cand = new + p["path"][len(old):]
+        cand = new + p["path"][len(old):].replace(was.sep, os.sep)
         with suppress(OSError, UserError):
             st = os.stat(cand)
             h = quick_hash(cand, st.st_size)

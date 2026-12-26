@@ -15,6 +15,7 @@ import numpy as np
 import rawpy
 
 from .encode import _long, _put_ifd, _short
+from .jobs import UserError
 
 HEADER = ">HBBBHHHHBH"  # 16 bytes: signature, lossless, sensor type, bits, height, padded width, width, column width, columns, lines
 TILE, MARGIN = 516, 18  # rows of a piece: LibRaw wants at least 512, and from 519 on starts a second row of tiles.
@@ -39,8 +40,8 @@ def unpack(path: str, at: int, pool: Executor) -> tuple[np.ndarray, rawpy.RawPy]
     pad = lambda b: b.ljust((len(b) + 15) & ~15, b"\0")
     sizes = struct.unpack_from(f">{n}I", data, at + 16)
     first = at + 16 + len(pad(bytes(4 * n)))
-    if first + sum(sizes) > len(data):
-        return None
+    if first + sum(sizes) > len(data):  # older versions of LibRaw end the whole program on such a file
+        raise UserError("This RAW file is incomplete. It may have been cut short while it was copied.", 415)
     last = n if w == n * col else n - 1  # LibRaw refuses pictures narrower than a column: a narrow last one joins its neighbour
     out = np.empty((h, w), np.uint16)
 
