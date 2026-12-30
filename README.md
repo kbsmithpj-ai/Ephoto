@@ -29,7 +29,7 @@ You don't need to install Python yourself on any of them.
 
 | I want to… | Do this |
 |---|---|
-| Bring in photos | **Import** (or drop files on the window). Use them where they are, or copy them from the card into dated folders |
+| Bring in photos | Drop photos or folders anywhere on the window and name the folder they go into: Ephoto keeps a copy and shows them, ready to edit. Or press **Import** to use them where they are, or copy them into a folder you name or a folder for each day |
 | Sort a shoot quickly | Arrow keys, `P` pick, `X` reject, `1`–`5` stars |
 | Edit a photo | Select it and press `D` |
 | Use a one-click style | **Presets** and **Looks** on the left. Hover to preview, click to apply |
