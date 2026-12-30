@@ -1,4 +1,4 @@
-import type { DeepPartial, EditParams, GradeWheel } from '../types/edits'
+import type { CurvePoints, DeepPartial, EditParams, GradeWheel } from '../types/edits'
 import type { Preset } from '../types/models'
 
 type E = DeepPartial<EditParams>
@@ -7,6 +7,11 @@ const look = (id: string, amount = 100): E => ({ look: { id, amount }, bw: { ena
 const tint = (hue: number, sat: number, lum = 0): GradeWheel => ({ hue, sat, lum })
 const grain = (amount: number, size = 25, roughness = 50) => ({ amount, size, roughness })
 const vignette = (amount: number, midpoint = 50, feather = 60) => ({ amount, midpoint, feather })
+
+/** point curves: an S, an S with lifted blacks, and a flatter matte toe */
+const S: CurvePoints = [[0, 0], [0.25, 0.225], [0.75, 0.775], [1, 1]]
+const LIFT: CurvePoints = [[0, 0.03], [0.25, 0.225], [0.75, 0.775], [1, 0.99]]
+const MATTE: CurvePoints = [[0, 0.06], [0.12, 0.12], [0.3, 0.27], [0.75, 0.775], [1, 0.98]]
 
 const G: [group: string, items: [slug: string, name: string, description: string, edit: E][]][] = [
   ['Quick fixes', [
@@ -20,6 +25,20 @@ const G: [group: string, items: [slug: string, name: string, description: string
     ['calm-color', 'Calm color', 'Turns loud colors down without going gray', { basic: { vibrance: -14, saturation: -6 } }],
     ['high-iso', 'High-ISO cleanup', 'Smooths noise from about ISO 3200 up', { basic: { texture: -4 }, detail: { sharpen: { amount: 35, radius: 1.2, detail: 15, masking: 45 }, noise: { luminance: 35, lumDetail: 45, color: 45 } } }],
     ['crisp-detail', 'Crisp detail', 'Sharper texture for landscapes and products', { basic: { texture: 18, clarity: 8 }, detail: { sharpen: { amount: 75, radius: 0.8, detail: 35, masking: 25 } } }],
+  ]],
+  ['Moody cinematic', [
+    ['cold-pines', 'Cold pines', 'Teal-black shade, with yellow and skin left warm', { ...look('classic-chrome', 90), basic: { exposure: -0.15, contrast: 10, highlights: -30, shadows: 10, blacks: -8, clarity: 8 }, curve: { rgb: LIFT }, hsl: { hue: { green: 25, aqua: 6, blue: -14 }, sat: { green: -40, blue: -15, yellow: 6, orange: 4 }, lum: { green: -18, blue: -10 } }, grade: { shadows: tint(195, 26), highlights: tint(45, 5) }, effects: { vignette: vignette(-14) } }],
+    ['burgundy-coat', 'Burgundy coat', 'Quiet olive greens, so reds and skin stand out', { ...look('classic-chrome', 80), basic: { contrast: 8, highlights: -20, shadows: 8 }, curve: { rgb: S }, hsl: { hue: { green: -22 }, sat: { green: -55, yellow: -36, aqua: -30, blue: -24, red: 14 }, lum: { green: -16, yellow: -6, red: -6 } }, effects: { vignette: vignette(-10) } }],
+    ['rust-and-denim', 'Rust and denim', 'Burnt orange against deep blue-green', { ...look('teal-orange', 80), basic: { contrast: 12, highlights: -25, blacks: -6, clarity: 8, vibrance: 6 }, curve: { rgb: LIFT }, hsl: { hue: { yellow: -28, orange: -6, green: 12, blue: -12 }, sat: { orange: 8, green: -30 }, lum: { orange: -4, blue: -10 } }, grade: { shadows: tint(205, 10), highlights: tint(45, 6) }, effects: { vignette: vignette(-10) } }],
+    ['october-lake', 'October lake', 'Leaves turned gold under a clean blue sky', { ...look('provia', 90), basic: { exposure: 0.15, contrast: 8, highlights: -40, shadows: 25, clarity: 6 }, curve: { rgb: S }, hsl: { hue: { yellow: -30, green: -45, blue: -20 }, sat: { yellow: 10, orange: 10, green: -10, blue: -6 }, lum: { yellow: 6, orange: 4 } }, grade: { shadows: tint(205, 5) } }],
+    ['slow-pour', 'Slow pour', 'Dark coffee browns and soft matte blacks', { ...look('classic-chrome', 75), basic: { exposure: -0.2, contrast: 14, highlights: -25, shadows: 6, texture: 8, clarity: 8 }, curve: { rgb: MATTE }, hsl: { hue: { yellow: -18 }, sat: { green: -35, blue: -30, aqua: -25, orange: 10, yellow: -8 }, lum: { blue: -12 } }, grade: { shadows: tint(30, 6), highlights: tint(48, 9) }, effects: { vignette: vignette(-20, 45, 70) } }],
+    ['headlights', 'Headlights', 'Steel blue dusk with amber lamps', { ...look('cool-chrome-64', 80), basic: { exposure: -0.2, contrast: 6, highlights: -30, shadows: 12, vibrance: -8 }, curve: { rgb: LIFT }, hsl: { hue: { blue: -12, yellow: -20 }, sat: { blue: -28, green: -45, orange: 14, red: 6 }, lum: { blue: -8 } }, grade: { shadows: tint(202, 18), midtones: tint(210, 7), highlights: tint(42, 6) }, effects: { halation: 10, vignette: vignette(-14) } }],
+    ['highland', 'Highland', 'Earthy gold hills, heavy shade and a cream sky', { ...look('nostalgic-neg', 70), basic: { contrast: 14, highlights: -35, blacks: -6, clarity: 10 }, curve: { rgb: LIFT }, hsl: { hue: { green: -40, yellow: -16 }, sat: { green: -30, yellow: -14, blue: -45, aqua: -40 }, lum: { green: -14, yellow: -8 } }, grade: { highlights: tint(50, 8) }, effects: { vignette: vignette(-12) } }],
+    ['freezing-point', 'Freezing point', 'Crisp pale blues for snow, ice and cold mornings', { ...look('provia', 80), basic: { contrast: 8, highlights: -35, shadows: 30, blacks: -16, clarity: 12, vibrance: 8 }, curve: { rgb: LIFT }, hsl: { hue: { blue: -16 }, sat: { blue: -20, aqua: -10 }, lum: { blue: 10 } }, grade: { shadows: tint(212, 10), midtones: tint(212, 12), highlights: tint(215, 5) } }],
+    ['storm-crossing', 'Storm crossing', 'Rich, heavy cloud and drained blues', { ...look('eterna-bleach', 45), basic: { contrast: 18, highlights: -50, clarity: 15, dehaze: 8 }, curve: { rgb: S }, hsl: { sat: { blue: -35, aqua: -30 }, lum: { blue: -10 } }, grade: { shadows: tint(215, 6) }, effects: { vignette: vignette(-22) } }],
+    ['less-is-more', 'Less is more', 'Low contrast and hushed color, close to real life', { ...look('pro-neg-std', 90), basic: { exposure: 0.1, contrast: -16, highlights: -22, shadows: 14 }, curve: { rgb: LIFT }, hsl: { hue: { green: -12 }, sat: { yellow: -28, orange: -10, green: -30, blue: -16, aqua: -16 } }, effects: { vignette: vignette(-6) } }],
+    ['lab-scan', 'Lab scan', 'Golden portrait film with the blacks set firmly', { ...look('warm-portrait-400'), basic: { contrast: 6, highlights: -14 }, curve: { rgb: [[0.035, 0], [0.25, 0.225], [0.75, 0.765], [1, 1]] }, effects: { grain: grain(16, 30), halation: 7 } }],
+    ['ink-and-ash', 'Ink and ash', 'Gritty black and white with matte blacks', { ...look('acros', 100), basic: { contrast: 12, highlights: -20, shadows: 8, clarity: 16, dehaze: 8 }, curve: { rgb: MATTE }, effects: { grain: grain(24, 32), vignette: vignette(-12) } }],
   ]],
   ['Portrait', [
     ['soft-skin', 'Soft skin', 'Astia tones with smoother, lighter skin', { ...look('astia'), basic: { highlights: -15, shadows: 10, texture: -14, clarity: -5 }, hsl: { lum: { orange: 6, red: 3 } }, detail: { sharpen: { masking: 55 } } }],
