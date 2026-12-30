@@ -8,7 +8,8 @@ import { toast } from '../ui/toast'
 export type DialogState =
   | { kind: 'batch'; ids: string[]; /** open straight in the recipe editor */ start?: 'new' | 'fromPhoto' }
   | { kind: 'blemish'; ids: string[]; /** settings to begin with, else the last ones used */ start?: BlemishChoice }
-  | { kind: 'sync'; ids: string[]; /** 'copy' only fills the clipboard */ mode: 'sync' | 'copy' }
+  | { kind: 'apply'; ids: string[]; /** the photo whose edit it is; left out = the best guess */ from?: string }
+  | { kind: 'copy'; id: string }
   | { kind: 'export'; ids: string[] }
   | { kind: 'import' }
   | { kind: 'drop'; files: File[] }
@@ -33,13 +34,10 @@ export const openBatch = (ids?: string[]) => openDialog({ kind: 'batch', ids: id
 export const openBlemish = (ids?: string[], start?: BlemishChoice) => forPhotos('remove blemishes from', (list) => openDialog({ kind: 'blemish', ids: list, start }))(ids)
 /** Recipe editor pre-filled from this photo's edit. */
 export const openRecipeFromPhoto = (id: string) => openDialog({ kind: 'batch', ids: [id], start: 'fromPhoto' })
-/** Copy the active photo's settings to the other photos in `ids`. */
-export const openSync = forPhotos('sync', (ids) => {
-  if (ids.length < 2) toast.show('Select at least two photos to sync', 'The highlighted photo is the source; its settings go to the others.')
-  else openDialog({ kind: 'sync', ids, mode: 'sync' })
-})
+/** Give the edit of one photo to many others, fitted to each. */
+export const openApply = (ids?: string[], from?: string) => forPhotos('apply an edit', (ids) => openDialog({ kind: 'apply', ids, from }))(ids)
 /** Choose which settings to copy from this photo, or from the active one. */
-export const openCopySettings = (id?: string) => forPhotos('copy settings from', (ids) => openDialog({ kind: 'sync', ids, mode: 'copy' }))(id ? [id] : [])
+export const openCopySettings = (id: string) => openDialog({ kind: 'copy', id })
 export const openExport = forPhotos('export', (ids) => openDialog({ kind: 'export', ids }))
 export const openImport = () => openDialog({ kind: 'import' })
 /** Photos dropped on the window: ask which folder they go into. More of them dropped meanwhile join in. */

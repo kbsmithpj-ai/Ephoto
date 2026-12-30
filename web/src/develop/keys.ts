@@ -1,7 +1,7 @@
 /** Develop keyboard shortcuts. Global ones (G, E, D, Shift R, ?) live in shell/useShortcuts. */
 import { useEffect } from 'react'
 import * as act from '../library/actions'
-import { openCopySettings, openExport, openSync } from '../shell/dialogs'
+import { openApply, openCopySettings, openExport } from '../shell/dialogs'
 import { listen } from '../ui/kit'
 import { cancelCrop, deleteMask, dev, rotate90, setTool, stepPhoto, ui } from './actions'
 import { resizeBrush } from './Stage'
@@ -43,7 +43,7 @@ function handle(e: KeyboardEvent): boolean {
       case 'y': d.redo(); break
       case 'c': if (!d.photoId) return false; e.shiftKey ? openCopySettings(d.photoId) : d.copy(); break
       case 'v': d.paste(); break
-      case 's': if (e.shiftKey) openSync(); else void d.flush(); break
+      case 's': if (e.shiftKey) openApply(undefined, d.photoId ?? undefined); else void d.flush(); break
       case 'e': openExport(); break
       case 'r': if (!e.shiftKey) return false; d.resetAll(); break
       case '[': case '{': rotate90(-1); break

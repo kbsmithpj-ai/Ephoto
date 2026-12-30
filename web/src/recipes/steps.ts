@@ -3,7 +3,7 @@ import { clamp } from '../engine/math'
 import { applyPreset } from '../presets'
 import type { CropRect, EditParams, HealOp, SectionKey } from '../types/edits'
 import { copySections, defaultEdit, mergeEdit, uid } from '../types/edits'
-import type { AnalyzeResult, BlemishCandidate, Photo, Preset, RecipeStep } from '../types/models'
+import type { AnalyzeResult, BlemishCandidate, Photo, PhotoInfo, Preset, RecipeStep } from '../types/models'
 
 const tidy = (v: number, d = 100) => Math.round(v * d) / d || 0
 
@@ -15,6 +15,23 @@ export function applySettings(e: EditParams, s: Extract<RecipeStep, { type: 'set
   for (const k of s.sections) if (s.edit[k] !== undefined) pick[k] = s.edit[k]
   const out = mergeEdit(e, pick)
   if (pick.crop && out.crop && s.size && photo) out.crop = fitCrop(out.crop, turnedSize(s.size, mergeEdit(defaultEdit(), s.edit)), turnedSize(photo, out))
+  return out
+}
+
+/** the white balance that does to a photo shot at `to` what `set` did to one shot at `from`. Even steps of warmth are even in mireds, not kelvins. */
+export function shiftWb(set: Wb, from: Wb, to: Wb): Wb {
+  const mired = 1e6 / to.temp + 1e6 / set.temp - 1e6 / from.temp
+  return { temp: Math.round(clamp(1e6 / Math.max(mired, 20), 2000, 50000)), tint: Math.round(clamp(to.tint + set.tint - from.tint, -150, 150)) }
+}
+type Wb = PhotoInfo['asShot']
+
+/** settings that were just applied, adapted to this photo (see SettingsFit) */
+async function fitSettings(e: EditParams, s: Extract<RecipeStep, { type: 'settings' }>, photo: Partial<Photo> | undefined, by: Pick<StepTools, 'info' | 'analyze'>): Promise<EditParams> {
+  const { fit } = s, has = (k: SectionKey) => s.sections.includes(k) && s.edit[k] !== undefined, out = { ...e }
+  if (!fit) return e
+  if (fit.film && has('look') && e.look.id === 'auto' && photo?.filmSimulation !== fit.film) out.look = { ...e.look, id: fit.film }
+  if (fit.wb && has('wb') && e.wb.mode !== 'asShot') { const i = await by.info(); out.wb = { mode: e.wb.mode, ...(e.wb.mode === 'custom' ? shiftWb(e.wb, fit.wb, i.asShot) : { temp: Math.round(i.autoWb.temp), tint: Math.round(i.autoWb.tint) }) } }
+  if (fit.ev !== undefined && has('basic')) { const d = clamp(fit.ev - (await by.analyze()).medianEv, -MATCH_LIMIT, MATCH_LIMIT); if (Number.isFinite(d)) out.basic = { ...e.basic, exposure: tidy(clamp(e.basic.exposure + d, -5, 5)) } }
   return out
 }
 
@@ -86,11 +103,13 @@ export function cropTo(e: EditParams, ratio: number, p: Size): EditParams {
   return { ...e, crop: insidePhoto({ ...c, w: nw / p.w, h: nh / p.h, aspect }, p) }
 }
 
-/** What a step makes of an edit. Steps that do something else (heal, rate, export) leave it as it is. `size` is asked for only where it is needed */
-export async function applyStep(e: EditParams, s: RecipeStep, photo: PhotoSize | undefined, by: { size(): PhotoSize; preset(id: string): Preset | undefined; analyze(): Promise<AnalyzeResult> }): Promise<EditParams> {
+/** what steps may need to know, asked for only when they do */
+export interface StepTools { size(): PhotoSize; preset(id: string): Preset | undefined; analyze(): Promise<AnalyzeResult>; info(): Promise<Pick<PhotoInfo, 'asShot' | 'autoWb'>> }
+/** What a step makes of an edit. Steps that do something else (heal, rate, export) leave it as it is. */
+export async function applyStep(e: EditParams, s: RecipeStep, photo: PhotoSize & Partial<Photo> | undefined, by: StepTools): Promise<EditParams> {
   switch (s.type) {
     case 'preset': { const p = by.preset(s.presetId); return p ? applyPreset(e, p, s.amount) : e }
-    case 'settings': return applySettings(e, s, photo)
+    case 'settings': return fitSettings(applySettings(e, s, photo), s, photo, by)
     case 'autoTone': return applyAutoTone(e, (await by.analyze()).tone, s.strength)
     case 'autoWb': { const { wb } = await by.analyze(); return { ...e, wb: { mode: 'auto', temp: Math.round(wb.temp), tint: Math.round(wb.tint) } } }
     case 'autoStraighten': return straighten(e, (await by.analyze()).straighten, turnedSize(by.size(), e))

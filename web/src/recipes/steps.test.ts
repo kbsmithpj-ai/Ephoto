@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { defaultEdit, mergeEdit, type CropRect } from '../types/edits'
-import { addSpots, applyAutoTone, applySettings, cropTo, fitCrop, freshBase, insidePhoto, matchDeltas, straighten, turnedSize, type Size } from './steps'
+import { addSpots, applyAutoTone, applySettings, applyStep, cropTo, fitCrop, freshBase, insidePhoto, matchDeltas, shiftWb, straighten, turnedSize, type Size } from './steps'
 
 const P: Size = { w: 6000, h: 4000 }
 const corners = (c: CropRect, p: Size) => {
@@ -104,4 +104,38 @@ describe('fitCrop', () => {
   })
   it('keeps 4:5 as 4:5 everywhere', () => { const c = fitCrop(of(0.8, P), P, U); expect(ratio(c, U)).toBeCloseTo(0.8); expect(onPhoto(c, U)).toBe(true) })
   it('keeps a tilted crop on the photo', () => { const c = fitCrop({ ...of(1, P, 0.8), cx: 0.6, angle: 7 }, P, U); expect(ratio(c, U)).toBeCloseTo(1); expect(onPhoto(c, U)).toBe(true) })
+})
+
+describe('settings fitted to each photo', () => {
+  const src = mergeEdit(defaultEdit(), { basic: { exposure: 0.5, contrast: 20 }, wb: { mode: 'custom', temp: 6000, tint: 10 }, look: { amount: 80 } })
+  const step = (sections: any[], edit = src) => ({ type: 'settings' as const, edit, sections, fit: { ev: -2, wb: { temp: 5000, tint: 4 }, film: 'classic-chrome' } })
+  const by = (medianEv: number, temp = 5000, tint = 4) => ({ size: () => ({ width: 1, height: 1 }), preset: () => undefined, analyze: async () => ({ medianEv }) as any, info: async () => ({ asShot: { temp, tint }, autoWb: { temp: 4321, tint: -3 } }) })
+  const run = (s: ReturnType<typeof step>, tools: ReturnType<typeof by>, film = 'classic-chrome') => applyStep(defaultEdit(), s, { width: 6000, height: 4000, filmSimulation: film }, tools)
+
+  it('changes nothing for a photo shot the same way', async () => {
+    expect(await run(step(['basic', 'wb', 'look']), by(-2))).toEqual({ ...defaultEdit(), basic: src.basic, wb: src.wb, look: src.look })
+  })
+  it('makes up the difference in brightness, within reason', async () => {
+    const at = async (ev: number) => (await run(step(['basic']), by(ev))).basic
+    expect((await at(-3)).exposure).toBe(1.5); expect((await at(-1.5)).exposure).toBe(0); expect((await at(-9)).exposure).toBe(2); expect((await at(NaN)).exposure).toBe(0.5)
+    expect((await at(-3)).contrast).toBe(20)
+  })
+  it('shifts white balance from each photo’s own', async () => {
+    const { wb } = await run(step(['wb']), by(0, 3000, -6))
+    expect(wb).toEqual({ mode: 'custom', temp: 3333, tint: 0 })
+    expect(shiftWb({ temp: 50000, tint: 150 }, { temp: 2000, tint: -150 }, { temp: 50000, tint: 150 })).toEqual({ temp: 50000, tint: 150 })
+  })
+  it('measures automatic white balance again and leaves as shot alone', async () => {
+    expect((await run(step(['wb'], mergeEdit(src, { wb: { mode: 'auto' } })), by(0))).wb).toEqual({ mode: 'auto', temp: 4321, tint: -3 })
+    expect((await run(step(['wb'], mergeEdit(src, { wb: { mode: 'asShot' } })), by(0, 3000))).wb.mode).toBe('asShot')
+  })
+  it('names the film simulation only where the photo has another', async () => {
+    expect((await run(step(['look']), by(0), 'velvia')).look).toEqual({ id: 'classic-chrome', amount: 80 })
+    expect((await run(step(['look']), by(0))).look.id).toBe('auto')
+    expect((await run(step(['basic']), by(0), 'velvia')).look.id).toBe('auto')
+  })
+  it('measures nothing it does not need', async () => {
+    const never = () => { throw new Error('asked') }
+    expect((await applyStep(defaultEdit(), step(['effects']), undefined, { size: never, preset: never, analyze: never, info: never })).basic.exposure).toBe(0)
+  })
 })

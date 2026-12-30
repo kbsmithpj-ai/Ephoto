@@ -40,7 +40,8 @@ You don't need to install Python yourself on any of them.
 | Edit only part of a photo | **Mask**: subject, sky, skin, object, brush, gradient, brightness or color |
 | Edit a whole group at once | Select the photos and press `Shift+R` → choose a recipe → **Apply**. Undo puts them back, except photos you have edited since |
 | Make my own recipe | Edit one photo, right-click it → **New recipe from this edit** |
-| Copy one photo's settings to others | Select them all, click the finished one so it is highlighted → **Sync settings** |
+| Edit one photo, then give its look to many | Edit it, then **Apply to others** (`⌘⇧S`, or `Ctrl+Shift+S`). Choose the selected photos, the ones taken around the same time, or everything in view, check the preview, and apply. Brightness and white balance are fitted to each photo, and undo puts them all back |
+| Copy exact settings from one photo to another | `⌘C` on the one, `⌘V` on the others |
 | Export | Select photos → **Export** |
 | Make all text and tools bigger or smaller | `⌘ +` and `⌘ −`, back to normal with `⌘ 0` (`Ctrl` on Windows and Linux). On a Mac it is in the **View** menu too, up to three times the normal size. When there is only room for one side panel, the panel buttons in the toolbar switch between them |
 | Zoom in on the photo | `Z`, or `+` and `−` in Develop |

@@ -6,7 +6,7 @@ import { toggleZoom } from '../library/ZoomPane'
 import * as act from '../library/actions'
 import { LABELS } from '../library/marks'
 import { lib, useLibrary } from '../state/library'
-import { openBatch, openBlemish, openCopySettings, openExport, openImport, openRemove, openSettings, openShortcuts, openSync } from './dialogs'
+import { openApply, openBatch, openBlemish, openCopySettings, openExport, openImport, openRemove, openSettings, openShortcuts } from './dialogs'
 import { goCompare, goDevelop, goGrid, goLoupe } from './nav'
 import { panels, setPref, usePrefs } from './prefs'
 import { undoLast } from './session'
@@ -34,7 +34,7 @@ function handle(e: KeyboardEvent): void | false {
     else if (k === 'd') s.selectNone()
     else if (k === 'c') { const id = s.activeId ?? s.targets()[0]; if (!id) return false; e.shiftKey ? openCopySettings(id) : void copySettings(id) }
     else if (k === 'v') void pasteToSelection()
-    else if (k === 's' && e.shiftKey) openSync()
+    else if (k === 's' && e.shiftKey) openApply()
     else if (k === 'z' && !e.shiftKey) undoLast()
     else if (k === "'") void act.virtualCopy()
     else if (k === 'f') document.getElementById('search')?.focus()
