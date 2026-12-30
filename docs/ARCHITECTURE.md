@@ -63,6 +63,10 @@ Cost is therefore nearly independent of mask count.
 
 Spatial radii are in full-res pixels × current scale, so fit view, 100 % and export agree.
 
+## One edit on many photos
+"Apply edit to others" (`web/src/batch/ApplyDialog.tsx`) runs a one-step recipe, so it shares progress, undo and preview with recipes. Its `settings` step carries `fit`: how the
+source was shot. `applyStep` uses it to even out exposure (`medianEv`), shift a custom white balance in mireds from each photo's as-shot, and name the film simulation where it differs. Copy and paste never fit.
+
 ## Retouching
 Heals are applied to linear source pixels server-side at full resolution and returned as half-float patches at the requested level
 (the client composites them in pass 0). Ops apply in list order; each sees the previous results. Server caches per op-chain hash.

@@ -1,12 +1,13 @@
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, Columns2, Copy, FastForward, Filter, Grid3x3, Image, LayoutGrid, PanelLeft, PanelRight, SwatchBook } from 'lucide-react'
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, Columns2, FastForward, Filter, Grid3x3, Image, LayoutGrid, Layers, PanelLeft, PanelRight, SwatchBook } from 'lucide-react'
 import { useLib, useLibrary } from '../state/library'
 import { useSession } from '../shell/session'
 import { panels, setPref, usePrefs } from '../shell/prefs'
 import { useRoom } from '../shell/panels'
-import { openBatch, openSync } from '../shell/dialogs'
+import { openApply, openBatch } from '../shell/dialogs'
 import { Button, IconButton, Select } from '../ui/kit'
 import { filterCount } from './FilterBar'
 import { Marks } from './marks'
+import { mod } from './photoMenu'
 import { nPhotos } from '../batch/run'
 import * as act from './actions'
 
@@ -37,7 +38,7 @@ export function Toolbar() {
     <IconButton label={bar ? 'Hide filter bar' : 'Show filter bar'} keys="\" active={nf > 0} onClick={() => setPref({ filterBar: !bar })}><Filter size={15} /></IconButton>
     <span className="sp" />
     <span className="count num" aria-live="polite">{sel > 0 ? `${sel.toLocaleString()} of ${total.toLocaleString()} selected` : nPhotos(total)}</span>
-    {sel > 1 && <Button icon={<Copy size={14} />} title="Sync settings: copy the highlighted photo’s settings to the others" aria-label="Sync settings" onClick={() => openSync()}><span className="lbl">Sync settings</span></Button>}
+    {(sel > 1 || active?.edited) && <Button icon={<Layers size={14} />} title={`Give one photo’s edit to many others, fitted to each  (${mod}⇧S)`} aria-label="Apply edit to others" onClick={() => openApply()}><span className="lbl">Apply edit to others</span></Button>}
     <Button variant={sel ? 'primary' : 'default'} disabled={!sel} icon={<SwatchBook size={15} />} title="Apply a batch edit recipe  (Shift+R)" onClick={() => openBatch()}><span className="lbl2">{sel > 1 ? `Apply recipe to ${sel.toLocaleString()}` : 'Apply recipe'}</span></Button>
     {tight && <IconButton label={right ? 'Hide quick develop and details' : 'Show quick develop and details'} active={right} onClick={() => panels.toggle('right')}><PanelRight size={16} /></IconButton>}
   </div>

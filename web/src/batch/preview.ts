@@ -3,7 +3,7 @@ import { api } from '../api/client'
 import { applyStep, freshBase, matchDeltas } from '../recipes/steps'
 import { useLibrary } from '../state/library'
 import { normalizeEdit, type EditParams } from '../types/edits'
-import type { AnalyzeResult, Recipe, RecipeStep } from '../types/models'
+import type { AnalyzeResult, PhotoInfo, Recipe, RecipeStep } from '../types/models'
 import { useStyles } from './run'
 
 function cached<T>(max: number, load: (id: string) => Promise<T>) {
@@ -15,6 +15,7 @@ function cached<T>(max: number, load: (id: string) => Promise<T>) {
   }
 }
 const analyze = cached<AnalyzeResult>(200, (id) => api.analyze(id))
+const info = cached<PhotoInfo>(200, (id) => api.info(id))
 const savedEdit = cached<EditParams>(200, async (id) => normalizeEdit((await api.getEdit(id)).edit))
 
 /** matching brightness needs every photo measured; worth it only for a small group */
@@ -26,7 +27,7 @@ export async function previewEdit(r: Pick<Recipe, 'steps' | 'base'>, id: string,
   const p = useLibrary.getState().photos.get(id)!
   let e = await savedEdit(id, p.thumbRev)
   if (r.base === 'fresh') e = freshBase(e)
-  const { presets } = useStyles.getState(), by = { size: () => p, preset: (x: string) => presets.find((q) => q.id === x), analyze: () => analyze(id) }
+  const { presets } = useStyles.getState(), by = { size: () => p, preset: (x: string) => presets.find((q) => q.id === x), analyze: () => analyze(id), info: () => info(id) }
   for (let i = 0; i < upTo; i++) {
     const s = r.steps[i]
     if (s.type !== 'matchExposure') e = await applyStep(e, s, p, by)

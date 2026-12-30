@@ -111,10 +111,19 @@ export const DEFAULT_EXPORT: ExportSettings = {
   watermark: { enabled: false, text: '', position: 'br', opacity: 60, size: 3 },
 }
 
+/** How the photo that settings came from was shot. What is present is evened out against each photo they go to. */
+export interface SettingsFit {
+  /** its medianEv: exposure makes up the difference, so every photo ends up as bright as this one */
+  ev?: number
+  /** its as-shot white balance: a custom one is applied as the same shift from each photo's own, an automatic one is measured again */
+  wb?: { temp: number; tint: number }
+  /** its film simulation, for photos shot with another one while the look is 'auto' */
+  film?: string
+}
 /** Batch recipe: an ordered list of steps run against each selected photo. */
 export type RecipeStep =
   | { type: 'preset'; presetId: string; amount: number /*0..200*/ }
-  | { type: 'settings'; edit: DeepPartial<EditParams>; sections: SectionKey[]; /** size of the photo they came from, so that a crop keeps its shape */ size?: { width: number; height: number } }
+  | { type: 'settings'; edit: DeepPartial<EditParams>; sections: SectionKey[]; /** size of the photo they came from, so that a crop keeps its shape */ size?: { width: number; height: number }; /** adapt to each photo instead of copying the numbers */ fit?: SettingsFit }
   | { type: 'autoTone'; strength: number /*0..100*/ }
   | { type: 'autoWb' }
   | { type: 'matchExposure' } // even out brightness across the whole group

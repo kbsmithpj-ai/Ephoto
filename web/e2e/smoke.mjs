@@ -178,9 +178,9 @@ try {
     await slider('Contrast', 1); await sleep(400); await page.close(); await sleep(200); const v = await stored() // killed outright
     page = await newPage(); await page.goto(base); await page.waitForSelector('.cell img', { timeout: 30000 }); assert(v === 20, 'lost: ' + v)
   })
-  await check('sync settings to the other photos', async () => {
+  await check('one photo’s edit applied to the others', async () => {
     if (!(await j(`/api/photos/${id}/edit`)).edit) { await slider('Contrast', 2); await sleep(400) }
-    await page.keyboard.press('g'); await sleep(500); await page.locator(`[aria-label^="${first.fileName}"]`).first().click(); await page.keyboard.press('Control+a'); await page.keyboard.press('Control+Shift+s'); await page.waitForSelector('dialog[open]'); await sleep(300); await shot('15-sync')
+    await page.keyboard.press('g'); await sleep(500); await page.locator(`[aria-label^="${first.fileName}"]`).first().click(); await page.keyboard.press('Control+a'); await page.keyboard.press('Control+Shift+s'); await page.waitForSelector('dialog[open]'); await sleep(300); await shot('15-apply')
     await page.locator('dialog[open] footer .btn-primary').click(); await until('synced', async () => { const e = await j('/api/edits/get', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base }, body: JSON.stringify({ ids: all.map((p) => p.id) }) }); return Object.values(e).every((x) => x?.basic.contrast > 0) })
   })
   await check('batch recipe on the whole selection, then undo', async () => {

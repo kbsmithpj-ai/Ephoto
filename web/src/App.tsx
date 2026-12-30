@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, type ComponentType } from 'react'
 import { BatchDialog } from './batch/BatchDialog'
-import { SyncDialog } from './batch/SyncDialog'
+import { ApplyDialog } from './batch/ApplyDialog'
+import { CopyDialog } from './batch/CopyDialog'
 import { loadStyles } from './batch/run'
 import LibraryView from './library/LibraryView'
 import { closeDialog, useDialogs, type DialogState } from './shell/dialogs'
@@ -25,7 +26,7 @@ const loadDevelop = () => import('./develop/DevelopView')
 const DevelopView = lazy(loadDevelop)
 
 const DIALOGS: { [K in DialogState['kind']]: ComponentType<Omit<Extract<DialogState, { kind: K }>, 'kind'> & { onClose(): void }> } = {
-  batch: BatchDialog, sync: SyncDialog, export: ExportDialog, import: ImportDialog, drop: DropDialog, remove: RemoveDialog, locate: LocateDialog, settings: SettingsDialog, shortcuts: ShortcutsDialog,
+  batch: BatchDialog, apply: ApplyDialog, copy: CopyDialog, export: ExportDialog, import: ImportDialog, drop: DropDialog, remove: RemoveDialog, locate: LocateDialog, settings: SettingsDialog, shortcuts: ShortcutsDialog,
 }
 function Dialogs() {
   const d = useDialogs((s) => s.open)
