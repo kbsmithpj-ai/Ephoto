@@ -156,15 +156,17 @@ try {
     const free = await page.evaluate(() => ['=', '+', '-', '0'].filter((key) => document.body.dispatchEvent(new KeyboardEvent('keydown', { key, metaKey: true, bubbles: true, cancelable: true }))).length)
     assert(free === 4, 'Ephoto keeps a size key from the app or browser')
     const percent = async () => parseInt(await page.locator('.dv-zoom .pct').innerText()); await page.keyboard.press('z'); await sleep(200); const fit = await percent(); await page.keyboard.press('+'); await sleep(200); assert(await percent() > fit, '+ did not zoom the photo'); await page.keyboard.press('-'); await sleep(200)
-    const lost = () => page.evaluate(() => [...document.querySelectorAll('.top button, .dv-bar button, .dv-strip button, .tbar button')].filter((e) => { const r = e.getBoundingClientRect(); return r.width && (r.left < -1 || r.right > innerWidth + 1 || !e.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2))) }).map((e) => e.getAttribute('aria-label') ?? e.textContent))
+    const lost = () => page.evaluate(() => [...document.querySelectorAll('.top button, .dv-bar button, .dv-strip button, .tbar button, .filter button')].filter((e) => { const r = e.getBoundingClientRect(); return r.width && (r.left < -1 || r.right > innerWidth + 1 || !e.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2))) }).map((e) => e.getAttribute('aria-label') ?? e.textContent))
     try {
       for (const k of [1.5, 2, 3]) {
         await page.setViewportSize({ width: Math.round(1512 / k), height: Math.round(900 / k) }); await scale(k); await sleep(700)
         const s = await page.evaluate(() => { const c = document.querySelector('.dv-stage canvas'), r = c.getBoundingClientRect(); return { px: c.width, css: r.width, left: !!document.querySelector('.dv-left'), right: !!document.querySelector('.dv-right') } })
         assert(Math.abs(s.px - s.css * k) < 0.1, `at ${k}: ${s.px} pixels drawn for ${s.css * k}`); assert(s.css >= 190, `at ${k}: the photo has ${s.css} px left`); assert(s.right && s.left === (k === 1.5), `at ${k}: wrong panels`)
         assert(!(await lost()).length, `at ${k}, Develop: ${await lost()}`); await shot(`14b-size-${k}`)
-        await page.keyboard.press('g'); await sleep(400); assert(!(await lost()).length, `at ${k}, Library: ${await lost()}`); await page.keyboard.press('d'); await settled()
+        await page.keyboard.press('g'); await sleep(400); await page.keyboard.press('Control+a'); await page.getByRole('button', { name: 'Show unflagged' }).click(); await sleep(300); await shot(`14c-library-${k}`); assert(!(await lost()).length, `at ${k}, Library: ${await lost()}`)
+        await page.getByRole('button', { name: 'Clear filter' }).click(); await page.locator(`.cell[aria-label^="${first.fileName}"]`).first().click(); await page.keyboard.press('d'); await settled()
       }
+      await page.locator('.dv-lookbtn').click(); await sleep(300); assert(await page.getByRole('tab', { name: 'Looks' }).count(), 'Film look did not open the looks'); await page.getByRole('button', { name: /^(Show|Hide) right panel/ }).click()
       await page.getByRole('button', { name: /^Show left panel/ }).click(); assert(await page.locator('.dv-left').count() && !(await page.locator('.dv-right').count()), 'the panels did not take turns')
     } finally { await page.setViewportSize(size); await scale(0); await sleep(500) }
     assert(await page.locator('.dv-left').count() && await page.locator('.dv-right').count(), 'the panels did not come back')

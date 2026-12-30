@@ -20,4 +20,4 @@ usePrefs.subscribe(write)
 useLibrary.subscribe((s, p) => { if (s.thumbSize !== p.thumbSize || s.sort !== p.sort) write() })
 
 export const setPref = usePrefs.setState
-export const panels = sidePanels(usePrefs, (room) => (room === 'one' ? 'left' : null))
+export const panels = sidePanels(usePrefs, 'ephoto.panel', (room) => (room === 'one' ? 'left' : null))

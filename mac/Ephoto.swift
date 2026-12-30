@@ -60,7 +60,7 @@ final class Ephoto: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIte
         w.navigationDelegate = self
         w.uiDelegate = self
         w.underPageBackgroundColor = window.backgroundColor
-        w.pageZoom = size
+        w.pageZoom = shownSize
         w.alphaValue = 0 // until the page is there: an empty one is white
         window.contentView!.addSubview(w)
         w.load(URLRequest(url: url))
@@ -71,10 +71,15 @@ final class Ephoto: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIte
     private let sizes: [CGFloat] = [0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3]
     private var size: CGFloat {
         get { let s = UserDefaults.standard.double(forKey: "size"); return s >= sizes.first! && s <= sizes.last! ? s : 1 }
-        set { UserDefaults.standard.set(Double(newValue), forKey: "size"); web?.pageZoom = newValue; tellPixels() }
+        set { UserDefaults.standard.set(Double(newValue), forKey: "size"); showSize() }
     }
-    private var bigger: CGFloat? { sizes.first { $0 > size + 0.01 } }
-    private var smaller: CGFloat? { sizes.last { $0 < size - 0.01 } }
+    /// the tools need 480 x 250: in a smaller window everything is shown a little smaller than asked, until there is room again
+    private var largest: CGFloat { let v = window.contentView!.bounds; return max(1, min(v.width / 480, v.height / 250)) }
+    private var shownSize: CGFloat { min(size, largest) }
+    private func showSize() { web?.pageZoom = shownSize; tellPixels() }
+    func windowDidResize(_: Notification) { if let web, abs(web.pageZoom - shownSize) > 0.001 { showSize() } }
+    private var bigger: CGFloat? { sizes.first { $0 > shownSize + 0.01 && $0 <= largest } }
+    private var smaller: CGFloat? { sizes.last { $0 < shownSize - 0.01 } }
     @objc private func makeBigger(_: Any?) { if let bigger { size = bigger } }
     @objc private func makeSmaller(_: Any?) { if let smaller { size = smaller } }
     @objc private func makeNormal(_: Any?) { size = 1 }
@@ -88,7 +93,7 @@ final class Ephoto: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIte
     }
     /// WebKit doesn't count pageZoom in devicePixelRatio, and the page needs the real figure to draw photos sharp (web/src/ui/pixels.ts)
     private func tellPixels() {
-        web?.evaluateJavaScript("window.ephotoPixels = \(Double(window.backingScaleFactor * size)); window.dispatchEvent(new Event('resize'))")
+        web?.evaluateJavaScript("window.ephotoPixels = \(Double(window.backingScaleFactor * shownSize)); window.dispatchEvent(new Event('resize'))")
     }
     func windowDidChangeBackingProperties(_: Notification) { tellPixels() } // moved to another screen
 

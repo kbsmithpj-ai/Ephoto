@@ -7,6 +7,7 @@ import { Button, IconButton, Segmented, Select, Slider } from '../../ui/kit'
 import { autoTone, autoWb, dev, setTool, ui } from '../actions'
 import { cap, EditSection, LookStrength, Param, Row, SubHead, TINT_TRACK } from '../params'
 import { TempSlider } from '../controls/TempSlider'
+import { panels } from '../ui'
 
 const WB: Record<string, [temp: number, tint: number]> = { daylight: [5500, 10], cloudy: [6500, 10], shade: [7500, 10], tungsten: [2850, 0], fluorescent: [3800, 21], flash: [5500, 0] }
 const wbId = (wb: EditParams['wb']) => (wb.mode !== 'custom' ? wb.mode : Object.keys(WB).find((k) => same(WB[k], [wb.temp, wb.tint])) ?? 'custom')
@@ -35,7 +36,7 @@ function LookRow() {
   const name = (x: string) => LOOKS.find((l) => l.id === x)?.name ?? x
   return <>
     <Row label="Film look">
-      <button type="button" className="dv-lookbtn" title="Browse all looks" onClick={() => ui().set({ left: true, leftTab: 'looks' })}>{id === 'auto' ? `${name(film ?? 'standard')} (camera)` : name(id)}</button>
+      <button type="button" className="dv-lookbtn" title="Browse all looks" onClick={() => { ui().set({ leftTab: 'looks' }); panels.show('left') }}>{id === 'auto' ? `${name(film ?? 'standard')} (camera)` : name(id)}</button>
     </Row>
     {id !== 'standard' && <LookStrength />}
   </>

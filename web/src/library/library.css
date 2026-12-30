@@ -27,7 +27,7 @@
 
 /* filter + toolbar */
 .filter { flex: none; background: var(--bg-1); padding: 0 12px; }
-.filter-row { display: flex; align-items: center; gap: 14px; height: 38px; } .filter-row.two { gap: 6px; height: auto; padding: 0 0 8px; flex-wrap: wrap; } .filter-row .sel { height: 26px; font-size: var(--t-sm); max-width: 190px; } .rng { display: inline-flex; align-items: center; gap: 5px; }
+.filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; min-height: 38px; } .filter-row.two { gap: 6px; min-height: 0; padding: 0 0 8px; } .filter-row .sel { height: 26px; font-size: var(--t-sm); max-width: 190px; } .rng { display: inline-flex; align-items: center; gap: 5px; }
 .filter .ibtn { width: 26px; height: 26px; } .ibtn.neg { opacity: .8; background: none; box-shadow: inset 0 0 0 1px var(--accent-dim); }
 .count { white-space: nowrap; }
 .tbar { flex: none; display: flex; align-items: center; gap: 12px; min-width: 0; height: 44px; padding: 0 10px; background: var(--bg-1); container-type: inline-size; } .tbar .btn { flex: none; } .tbar .marks { gap: 8px; } .tbar .sel { border-color: transparent; background: transparent; font-size: var(--t-sm); padding: 0 2px; } .tbar .sel:hover { background: var(--bg-3); } .tbar .sel option { background: var(--bg-2); }
@@ -84,4 +84,7 @@
 /* a small window, or everything made bigger */
 @container (max-width: 590px) { .tbar .lbl2 { display: none; } }
 @container (max-width: 540px) { .tbar .thumbsize, .tbar .marks .dots { display: none; } }
+/* if it still doesn't fit, the end of the toolbar is reached by scrolling */
+@media (max-width: 959px) { .tbar { overflow: auto hidden; scrollbar-width: none; } }
+@media (max-width: 520px) { .tbar { gap: 1px; } }
 @media (max-width: 699px) { .lib { position: relative; } .lib > .panel { position: absolute; z-index: 20; inset: 0 auto 44px 0; box-shadow: var(--shadow); } .lib > .panel.right { inset: 0 0 44px auto; } }

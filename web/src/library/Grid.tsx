@@ -9,7 +9,7 @@ import { hit, justified, uniform, vertical, type GridLayout, type Row } from './
 import { photoMenu } from './photoMenu'
 import { stem } from './format'
 import { FlagButtons, Stars } from './marks'
-import { Thumb, thumbSizeFor } from './Thumb'
+import { Thumb } from './Thumb'
 
 const GAP = 10, PAD = 14, FOOTER = 24
 /** survives leaving the library, so coming back from Develop lands where you were */
@@ -59,7 +59,7 @@ const GridCell = memo(function GridCell({ id, x, w, h, onMenu }: { id: string; x
       draggable onDragStart={(e) => { const s = lib(); startDrag(e, s.selection.has(id) ? s.targets() : [id]) }} onDragEnd={endDrag}
       onClick={(e) => clickCell(e, id)} onDoubleClick={() => { const s = lib(); s.select(id); s.setView('loupe') }} onContextMenu={(e) => onMenu(e, id)}>
       <div className="cell-img" style={{ height: h }}>
-        <Thumb photo={p} size={thumbSizeFor(long)} />
+        <Thumb photo={p} long={long} />
         <div className="cell-quick"><FlagButtons photo={p} /></div>
         {(p.edited || p.masterId || p.missing) && <div className="cell-badges">
           {p.missing && <span title="The original file can’t be found"><FileQuestion size={12} /></span>}

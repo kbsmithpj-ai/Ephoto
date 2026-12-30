@@ -9,7 +9,7 @@ import { Button, cx, drag, listen } from '../ui/kit'
 import { pixelRatio } from '../ui/pixels'
 import { dev, reopen, ui } from './actions'
 import { LocateDialog } from './LocateDialog'
-import { clamp, localPt } from './geometry'
+import { clamp, fitZoom, localPt } from './geometry'
 import { attach, clearReadout, panBy, readAt, session, toggleZoom, useSession, zoomBy } from './view'
 import { CropOverlay, useCropCanvasStyle } from './tools/CropTool'
 import { HealOverlay } from './tools/HealOverlay'
@@ -96,7 +96,7 @@ export function Stage() {
 
 function Placeholder({ photo }: { photo: Photo }) {
   const stage = useUi((s) => s.stage)
-  const a = photo.aspect || photo.width / photo.height || 1.5, w = Math.min(stage.w - 48, (stage.h - 48) * a)
+  const a = photo.aspect || photo.width / photo.height || 1.5, w = a * fitZoom({ w: a, h: 1 }, stage) / stage.dpr
   return <img key={photo.id} className="dv-ph" alt="" draggable={false} src={api.thumbUrl(photo, 1600)} style={{ width: w, height: w / a }} />
 }
 

@@ -1,10 +1,10 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
 import type { Photo } from '../types/models'
-import { pixelRatio } from '../ui/pixels'
+import { usePixelRatio } from '../ui/pixels'
 
 /** smallest server size that stays sharp at this many CSS pixels */
-export const thumbSizeFor = (cssLongEdge: number): 256 | 512 | 1600 => { const px = cssLongEdge * Math.min(pixelRatio(), 4); return px <= 280 ? 256 : px <= 760 ? 512 : 1600 }
+const useThumbSize = (cssLongEdge: number): 256 | 512 | 1600 => { const px = cssLongEdge * Math.min(usePixelRatio(), 4); return px <= 280 ? 256 : px <= 760 ? 512 : 1600 }
 
 /** decodes a picture off screen; returns a function that drops the request */
 export function preload(url: string, done: () => void, failed?: () => void) {
@@ -19,8 +19,8 @@ export function preload(url: string, done: () => void, failed?: () => void) {
  * Catalog thumbnail. When the photo is re-rendered or a bigger size is needed, the old image stays up until the
  * new one is decoded, so edits never flash. Requests are dropped when a cell scrolls away before loading.
  */
-export const Thumb = memo(function Thumb({ photo, size }: { photo: Pick<Photo, 'id' | 'thumbRev'>; size: 256 | 512 | 1600 }) {
-  const want = api.thumbUrl(photo, size)
+export const Thumb = memo(function Thumb({ photo, long }: { photo: Pick<Photo, 'id' | 'thumbRev'>; /** long edge on screen, CSS pixels */ long: number }) {
+  const want = api.thumbUrl(photo, useThumbSize(long))
   const [shown, setShown] = useState({ id: photo.id, url: want }), [bad, setBad] = useState(false)
   const show = () => { setShown({ id: photo.id, url: want }); setBad(false) }
   const ref = useRef<HTMLImageElement>(null)

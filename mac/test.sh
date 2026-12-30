@@ -18,6 +18,7 @@ key() { osascript -e 'tell application "Ephoto" to activate' -e "tell applicatio
 
 codesign --verify --deep --strict dist/Ephoto.app
 lipo -info dist/Ephoto.app/Contents/MacOS/Ephoto
+xcrun swiftc mac/zoom-check.swift -o dist/zoom-check && dist/zoom-check
 SECONDS=0
 EPHOTO_ZIP="file://$PWD/dist/Ephoto-mac.zip" bash dist/install.sh
 wait_for "the first start" 400 up

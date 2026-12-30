@@ -10,7 +10,7 @@ const Frame = memo(function Frame({ id, x, w, h, onOpen, onMenu }: { id: string;
   if (!p) return null
   return <button type="button" tabIndex={-1} className={cx('fs-cell', sel && 'picked', active && 'act', p.flag === 'reject' && 'rejected')} style={{ transform: `translateX(${x}px)`, width: w, height: h }}
     aria-label={p.fileName} aria-current={active} title={p.fileName} onClick={(e) => onOpen(id, e)} onContextMenu={(e) => onMenu(e, id)}>
-    <Thumb photo={p} size={256} />
+    <Thumb photo={p} long={w} />
     {(p.flag || p.rating > 0 || p.label || p.edited) && <span className="fs-meta">{p.flag && <i className={`fl ${p.flag}`} />}{p.label && <i className="lb" style={{ background: `var(--label-${p.label})` }} />}{p.rating > 0 && <b>{'★'.repeat(p.rating)}</b>}{p.edited && <i className="ed" />}</span>}
   </button>
 })

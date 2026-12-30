@@ -29,7 +29,7 @@ function Shot({ id, recipe, group, onSeen }: { id: string; recipe: Recipe; group
   }, [id, sig, p?.thumbRev])
   if (!p) return null
   return <figure className={`shot ${state}`} tabIndex={0} aria-label={`${p.fileName}, with this recipe`}>
-    <div style={{ aspectRatio: String(state === 'ok' ? a : p.aspect || 1.5) }}><Thumb photo={p} size={512} /><canvas ref={canvas} /><i>{state === 'ok' ? 'Before' : state === 'none' ? 'No preview' : ''}</i></div>
+    <div style={{ aspectRatio: String(state === 'ok' ? a : p.aspect || 1.5) }}><Thumb photo={p} long={240} /><canvas ref={canvas} /><i>{state === 'ok' ? 'Before' : state === 'none' ? 'No preview' : ''}</i></div>
     <figcaption>{stem(p.fileName)}</figcaption></figure>
 }
 

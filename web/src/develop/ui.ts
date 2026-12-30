@@ -67,7 +67,7 @@ export const useUi = create<UiState>((set) => ({
   patch(k, p) { set((s) => ({ [k]: { ...s[k], ...p } }) as Partial<UiState>) },
 }))
 
-export const panels = sidePanels(useUi, () => 'right')
+export const panels = sidePanels(useUi, 'ephoto.develop.panel', () => 'right')
 
 export const useUiOf = fieldsOf(useUi)
 /** has any of these fields been replaced? */

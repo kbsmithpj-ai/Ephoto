@@ -29,7 +29,7 @@
 .set { display: grid; gap: 22px; } .set section { display: grid; gap: 12px; } .set .tg { font-size: var(--t-md); } .where { display: flex; align-items: flex-start; gap: 16px; } .where > div { flex: 1; min-width: 0; } .where span { display: block; user-select: text; } .where .prog { margin: 6px 0 5px; } .where p { margin: 1px 0 0; } .set .para { margin: 0; }
 .keys { display: grid; grid-template-columns: 1fr 1fr; gap: 22px 40px; } .keys dl { margin: 8px 0 0; display: grid; gap: 5px; } .keys dl > div { display: flex; justify-content: space-between; gap: 12px; } .keys dd { margin: 0; display: flex; gap: 3px; }
 /* a small window, or everything made bigger */
-@media (max-width: 660px) { .top .lbl { display: none; } .top-mid { padding: 0 8px; } }
+@media (max-width: 660px) { .top .lbl, .jobs-b.run > span { display: none; } .top-mid { padding: 0 8px; } .jobs-b.run { width: 44px; } .jobs-p { position: fixed; left: 8px; right: 8px; top: 44px; width: auto; } }
 @media (max-width: 699px) {
   .imp, .exp, .batch, .red { grid-template-columns: minmax(0, 1fr); height: auto; min-height: 0; } .imp .fb { height: 240px; }
   .imp-opt, .batch-list, .batch-r { overflow: visible; } .keys { grid-template-columns: 1fr; }

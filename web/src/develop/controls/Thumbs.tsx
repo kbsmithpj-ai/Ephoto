@@ -4,10 +4,14 @@ import { renderPool } from '../../services/renderPool'
 import { useDevelop } from '../../state/develop'
 import type { EditParams } from '../../types/edits'
 import { cx } from '../../ui/kit'
+import { pixelRatio, usePixelRatio } from '../../ui/pixels'
+import { clamp } from '../geometry'
 import { dev } from '../actions'
 
 type Job = { key: string; make: (e: EditParams) => EditParams; done: (b: ImageBitmap) => void }
 const cache = new Map<string, ImageBitmap>()
+/** long edge of a thumb in pixels: more when everything is made bigger */
+const longFor = (ratio: number) => Math.round(120 * clamp(ratio, 2, 4))
 let queue: Job[] = [], running = false, ctl = new AbortController()
 
 /** changes when thumbs should be redrawn: a new photo, or new geometry */
@@ -39,7 +43,7 @@ async function pump() {
     // heals and masks cost far more than they show at this size
     const from: EditParams = { ...base.edit, heals: [], masks: [] }
     try {
-      const out = await renderPool.previews(base.id, batch.map((j) => { const e = j.make(from); return { ...e, heals: [], masks: [] } }), 240, signal)
+      const out = await renderPool.previews(base.id, batch.map((j) => { const e = j.make(from); return { ...e, heals: [], masks: [] } }), longFor(pixelRatio()), signal)
       if (rev === base.rev) out.forEach((b, i) => { cache.set(batch[i].key, b); batch[i].done(b) })
     } catch { if (!signal.aborted) break }
   }
@@ -50,6 +54,7 @@ async function pump() {
 export function EditThumb({ id, make, aspect = 1.5 }: { id: string; make: (e: EditParams) => EditParams; aspect?: number }) {
   const cv = useRef<HTMLCanvasElement>(null)
   const [rev, setRev] = useState(base.rev), [seen, setSeen] = useState(false), [drawn, setDrawn] = useState(-1), ready = drawn === base.photo
+  const long = longFor(usePixelRatio()), key = `${id} ${long}`
   const mk = useRef(make); mk.current = make
   useEffect(() => { const f = () => setRev(base.rev); listeners.add(f); refresh(); f(); return () => void listeners.delete(f) }, [])
   useEffect(() => { const o = new IntersectionObserver((e) => setSeen(e[0].isIntersecting), { rootMargin: '120px' }); o.observe(cv.current!); return () => o.disconnect() }, [])
@@ -59,14 +64,14 @@ export function EditThumb({ id, make, aspect = 1.5 }: { id: string; make: (e: Ed
     const draw = (b: ImageBitmap) => {
       const c = cv.current
       if (!live || !c) return
-      const w = (c.width = 240), h = (c.height = Math.round(240 / aspect)), k = Math.max(w / b.width, h / b.height)
+      const w = (c.width = long), h = (c.height = Math.round(long / aspect)), k = Math.max(w / b.width, h / b.height)
       // portraits crop towards the top, where faces are
       c.getContext('2d')!.drawImage(b, (w - b.width * k) / 2, Math.min(0, (h - b.height * k) * 0.35), b.width * k, b.height * k)
       setDrawn(base.photo)
     }
-    const hit = cache.get(id), job: Job = { key: id, make: (e) => mk.current(e), done: draw }
+    const hit = cache.get(key), job: Job = { key, make: (e) => mk.current(e), done: draw }
     if (hit) draw(hit); else { queue.push(job); void pump() }
     return () => { live = false; queue = queue.filter((j) => j !== job) }
-  }, [id, seen, rev, aspect])
+  }, [key, seen, rev, aspect])
   return <canvas ref={cv} className={cx('dv-thumb', ready && 'ready')} style={{ aspectRatio: String(aspect) }} />
 }

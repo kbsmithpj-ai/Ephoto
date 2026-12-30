@@ -27,6 +27,7 @@
 @media (max-width: 1240px) { .dv-bar .lbl { display: none; } .dv-bar .btn { width: 28px; padding: 0; } }
 @media (max-width: 580px) { .dv-bar .gap { width: 2px; } .dv-name { padding: 0; } }
 @media (max-width: 500px) { .dv-zoom button:nth-child(2) { display: none; } }
+@media (max-width: 479px) { .dv-bar { overflow: auto hidden; scrollbar-width: none; } .dv-right { max-width: 64vw; } }
 /* very little height: the sliders matter more */
 @media (max-height: 430px) { .dv-hist { display: none; } }
 

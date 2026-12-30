@@ -2,6 +2,7 @@
 import { useSyncExternalStore } from 'react'
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 import { onResize } from '../ui/pixels'
+import { store as keep, stored } from '../ui/stored'
 
 export type Side = 'left' | 'right'
 type Open = Record<Side, boolean>
@@ -9,9 +10,10 @@ type Open = Record<Side, boolean>
 const room = () => (innerWidth >= 960 ? 'both' : innerWidth >= 700 ? 'one' : 'none')
 export const useRoom = () => useSyncExternalStore(onResize, room)
 
-/** `first` = the panel to show while there is room for one and nobody has chosen yet */
-export function sidePanels<T extends Open>(store: UseBoundStore<StoreApi<T>>, first: (r: 'one' | 'none') => Side | null) {
-  const useTurn = create<{ side?: Side | null; last: Side }>(() => ({ last: first('one') ?? 'left' }))
+/** `key` = where the turn is remembered, `first` = the panel to show while there is room for one and nobody has chosen yet */
+export function sidePanels<T extends Open>(store: UseBoundStore<StoreApi<T>>, key: string, first: (r: 'one' | 'none') => Side | null) {
+  const useTurn = create<{ side?: Side | null; last: Side }>(() => ({ last: first('one') ?? 'left', ...stored(key, {}) }))
+  useTurn.subscribe((t) => keep(key, t))
   const of = (s: Open, side: Side | null | undefined): Open => {
     const r = room()
     if (r === 'both') return { left: s.left, right: s.right }
@@ -27,6 +29,7 @@ export function sidePanels<T extends Open>(store: UseBoundStore<StoreApi<T>>, fi
   return {
     use: () => { const left = store((s) => s.left), right = store((s) => s.right), side = useTurn((s) => s.side); useRoom(); return of({ left, right }, side) },
     toggle(side: Side) { const now = shown(); put(room() === 'both' ? { ...now, [side]: !now[side] } : { left: false, right: false, [side]: !now[side] }) },
+    show(side: Side) { put(room() === 'both' ? { ...shown(), [side]: true } : { left: false, right: false, [side]: true }) },
     /** hide what shows, or bring it back */
     toggleAll() {
       const now = shown(), hide = now.left || now.right
