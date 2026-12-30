@@ -29,11 +29,10 @@ export const shown = (): EditParams => {
 }
 
 // ------------------------------------------------------------ view
-const CROP_PAD = 56
 /** crop tool: screen px per photo px. The frame stays centred; the photo moves and turns under it. */
 export function cropScale(c: Crop, p: Size): number {
-  const s = ui().stage, box = Math.min((s.w - CROP_PAD * 2) / (c.w * p.w), (s.h - CROP_PAD * 2) / (c.h * p.h))
-  return Math.min(box, Math.min((s.w - 40) / p.w, (s.h - 40) / p.h) * 3)
+  const s = ui().stage, pad = clamp(Math.min(s.w, s.h) * 0.12, 26, 56), w = Math.max(1, s.w - pad * 2), h = Math.max(1, s.h - pad * 2)
+  return Math.min(w / (c.w * p.w), h / (c.h * p.h), Math.min(Math.max(1, s.w - 40) / p.w, Math.max(1, s.h - 40) / p.h) * 3)
 }
 export const cropView = { scale: 1 }
 

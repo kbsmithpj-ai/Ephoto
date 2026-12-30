@@ -6,6 +6,7 @@ import { useLibrary } from '../state/library'
 import { same } from '../types/edits'
 import type { Photo } from '../types/models'
 import { Button, cx, drag, listen } from '../ui/kit'
+import { pixelRatio } from '../ui/pixels'
 import { dev, reopen, ui } from './actions'
 import { LocateDialog } from './LocateDialog'
 import { clamp, localPt } from './geometry'
@@ -30,10 +31,12 @@ export function Stage() {
   const space = useUi((s) => s.spaceHeld), free = useUi((s) => s.view.mode !== 'fit'), targeted = useUi((s) => !!s.targeted), cropping = useUi((s) => !!s.crop)
   const split = useDevelop((s) => s.compareSplit !== null)
   const cropStyle = useCropCanvasStyle()
+  // exactly as big as the pixels drawn into it (currentView), so none are stretched when the stage isn't a whole number of them
+  const { w, h, dpr } = useUi((s) => s.stage), drawn = { width: Math.round(w * dpr) / dpr, height: Math.round(h * dpr) / dpr }
 
   useLayoutEffect(() => {
     const el = wrap.current!
-    const measure = () => { const r = el.getBoundingClientRect(), stage = { w: Math.round(r.width), h: Math.round(r.height), dpr: devicePixelRatio }; if (stage.w && !same(stage, ui().stage)) ui().set({ stage }) }
+    const measure = () => { const r = el.getBoundingClientRect(), stage = { w: r.width, h: r.height, dpr: pixelRatio() }; if (stage.w && !same(stage, ui().stage)) ui().set({ stage }) }
     measure()
     const ro = new ResizeObserver(measure); ro.observe(el)
     const stop = listen(window, { resize: measure })
@@ -73,7 +76,7 @@ export function Stage() {
       onPointerDown={down} onDoubleClick={(e) => { if (tool === 'none' && !targeted) toggleZoom(local(e)) }}
       onPointerMove={(e) => readAt(local(e))} onPointerLeave={clearReadout}>
       {photo && !ready && !missing && <Placeholder photo={photo} />}
-      <canvas ref={canvas} className={cropping ? 'crop' : ''} style={{ ...(cropping ? cropStyle : undefined), visibility: ready && !missing ? 'visible' : 'hidden' }} />
+      <canvas ref={canvas} className={cropping ? 'crop' : ''} style={{ ...(cropping ? cropStyle : drawn), visibility: ready && !missing ? 'visible' : 'hidden' }} />
       {ready && !missing && <>
         {tool === 'heal' && !space && <HealOverlay />}
         {tool === 'mask' && !space && <MaskOverlay />}

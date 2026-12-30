@@ -2,6 +2,7 @@
 import { create } from 'zustand'
 import { lib, useLibrary } from '../state/library'
 import { store, stored } from '../ui/stored'
+import { sidePanels } from './panels'
 
 export interface Prefs {
   grid: 'justified' | 'uniform'
@@ -19,4 +20,4 @@ usePrefs.subscribe(write)
 useLibrary.subscribe((s, p) => { if (s.thumbSize !== p.thumbSize || s.sort !== p.sort) write() })
 
 export const setPref = usePrefs.setState
-export function togglePanels() { const { left, right } = usePrefs.getState(), show = !(left || right); setPref({ left: show, right: show }) }
+export const panels = sidePanels(usePrefs, (room) => (room === 'one' ? 'left' : null))

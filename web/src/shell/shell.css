@@ -28,4 +28,11 @@
 .tokens { display: flex; flex-wrap: wrap; gap: 4px; } .tokens button { height: 22px; padding: 0 8px; border-radius: 3px; background: var(--bg-2); font-size: var(--t-sm); } .tokens button:hover { background: var(--bg-3); color: var(--fg-0); } .wm .sel { justify-self: start; }
 .set { display: grid; gap: 22px; } .set section { display: grid; gap: 12px; } .set .tg { font-size: var(--t-md); } .where { display: flex; align-items: flex-start; gap: 16px; } .where > div { flex: 1; min-width: 0; } .where span { display: block; user-select: text; } .where .prog { margin: 6px 0 5px; } .where p { margin: 1px 0 0; } .set .para { margin: 0; }
 .keys { display: grid; grid-template-columns: 1fr 1fr; gap: 22px 40px; } .keys dl { margin: 8px 0 0; display: grid; gap: 5px; } .keys dl > div { display: flex; justify-content: space-between; gap: 12px; } .keys dd { margin: 0; display: flex; gap: 3px; }
-
+/* a small window, or everything made bigger */
+@media (max-width: 660px) { .top .lbl { display: none; } .top-mid { padding: 0 8px; } }
+@media (max-width: 699px) {
+  .imp, .exp, .batch, .red { grid-template-columns: minmax(0, 1fr); height: auto; min-height: 0; } .imp .fb { height: 240px; }
+  .imp-opt, .batch-list, .batch-r { overflow: visible; } .keys { grid-template-columns: 1fr; }
+}
+/* scrolls when there is too little height; stays centred when there is enough */
+.first, .boot { overflow: auto; place-content: safe center; }

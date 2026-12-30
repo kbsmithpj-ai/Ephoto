@@ -4,7 +4,7 @@
 import Cocoa
 import WebKit
 
-final class Ephoto: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
+final class Ephoto: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, WKNavigationDelegate, WKUIDelegate {
     private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1500, height: 950),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
     private let status = NSTextField(wrappingLabelWithString: "Starting Ephoto…")
@@ -60,11 +60,37 @@ final class Ephoto: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         w.navigationDelegate = self
         w.uiDelegate = self
         w.underPageBackgroundColor = window.backgroundColor
+        w.pageZoom = size
         w.alphaValue = 0 // until the page is there: an empty one is white
         window.contentView!.addSubview(w)
         w.load(URLRequest(url: url))
         web = w
     }
+
+    // MARK: size of text and tools
+    private let sizes: [CGFloat] = [0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3]
+    private var size: CGFloat {
+        get { let s = UserDefaults.standard.double(forKey: "size"); return s >= sizes.first! && s <= sizes.last! ? s : 1 }
+        set { UserDefaults.standard.set(Double(newValue), forKey: "size"); web?.pageZoom = newValue; tellPixels() }
+    }
+    private var bigger: CGFloat? { sizes.first { $0 > size + 0.01 } }
+    private var smaller: CGFloat? { sizes.last { $0 < size - 0.01 } }
+    @objc private func makeBigger(_: Any?) { if let bigger { size = bigger } }
+    @objc private func makeSmaller(_: Any?) { if let smaller { size = smaller } }
+    @objc private func makeNormal(_: Any?) { size = 1 }
+    func validateMenuItem(_ i: NSMenuItem) -> Bool {
+        switch i.action {
+        case #selector(makeBigger): return web != nil && bigger != nil
+        case #selector(makeSmaller): return web != nil && smaller != nil
+        case #selector(makeNormal): return web != nil && size != 1
+        default: return true
+        }
+    }
+    /// WebKit doesn't count pageZoom in devicePixelRatio, and the page needs the real figure to draw photos sharp (web/src/ui/pixels.ts)
+    private func tellPixels() {
+        web?.evaluateJavaScript("window.ephotoPixels = \(Double(window.backingScaleFactor * size)); window.dispatchEvent(new Event('resize'))")
+    }
+    func windowDidChangeBackingProperties(_: Notification) { tellPixels() } // moved to another screen
 
     // MARK: server
     private func startServer() {
@@ -144,6 +170,7 @@ final class Ephoto: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     }
 
     func webView(_ w: WKWebView, didFinish _: WKNavigation!) {
+        tellPixels()
         w.alphaValue = 1
         window.makeFirstResponder(w)
     }
@@ -176,7 +203,12 @@ final class Ephoto: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
                        ("Hide Ephoto", #selector(NSApplication.hide(_:)), "h"), nil, ("Quit Ephoto", #selector(NSApplication.terminate(_:)), "q")])
         add("Edit", [("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z"), nil, ("Cut", #selector(NSText.cut(_:)), "x"),
                      ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste(_:)), "v"), ("Select All", #selector(NSText.selectAll(_:)), "a")])
-        add("View", []) // macOS adds Enter Full Screen here
+        add("View", [("Bigger Text and Tools", #selector(makeBigger), "+"), ("Bigger Text and Tools", #selector(makeBigger), "="),
+                     ("Smaller Text and Tools", #selector(makeSmaller), "-"), ("Normal Size", #selector(makeNormal), "0"), nil]) // macOS adds Enter Full Screen here
+        // + needs Shift on many keyboards; the same key without it works too, unseen
+        let plain = bar.items.last!.submenu!.items[1]
+        plain.isHidden = true
+        plain.allowsKeyEquivalentWhenHidden = true
         add("Window", [("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), ("Zoom", #selector(NSWindow.performZoom(_:)), ""),
                        ("Close", #selector(NSWindow.performClose(_:)), "w")])
         return bar

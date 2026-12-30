@@ -151,6 +151,24 @@ try {
     await page.mouse.move(5, 500); await sleep(1800); const a = await look(); await slider('Exposure', 12); await sleep(700); const b = await look(); await shot('13-mask-' + kind.toLowerCase()); assert(mean(b) > mean(a) + 1, `no effect ${mean(a)} ${mean(b)}`); await resetAll()
   })
   await check('100% view loads full detail', async () => { await tool('Edit'); await page.keyboard.press('z'); await until('full pixels', async () => !(await page.getByText(/Loading full detail/i).count()), 60000); await sleep(4000); await until('full pixels', async () => !(await page.getByText(/Loading full detail/i).count()), 60000); await shot('14-100-percent'); await page.keyboard.press('z') })
+  await check('everything made bigger: one panel at a time, nothing out of reach, the photo still sharp', async () => {
+    const size = page.viewportSize(), scale = (k) => page.evaluate((n) => { window.ephotoPixels = n; window.dispatchEvent(new Event('resize')) }, k) // what the Mac app does
+    const free = await page.evaluate(() => ['=', '+', '-', '0'].filter((key) => document.body.dispatchEvent(new KeyboardEvent('keydown', { key, metaKey: true, bubbles: true, cancelable: true }))).length)
+    assert(free === 4, 'Ephoto keeps a size key from the app or browser')
+    const percent = async () => parseInt(await page.locator('.dv-zoom .pct').innerText()); await page.keyboard.press('z'); await sleep(200); const fit = await percent(); await page.keyboard.press('+'); await sleep(200); assert(await percent() > fit, '+ did not zoom the photo'); await page.keyboard.press('-'); await sleep(200)
+    const lost = () => page.evaluate(() => [...document.querySelectorAll('.top button, .dv-bar button, .dv-strip button, .tbar button')].filter((e) => { const r = e.getBoundingClientRect(); return r.width && (r.left < -1 || r.right > innerWidth + 1 || !e.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2))) }).map((e) => e.getAttribute('aria-label') ?? e.textContent))
+    try {
+      for (const k of [1.5, 2, 3]) {
+        await page.setViewportSize({ width: Math.round(1512 / k), height: Math.round(900 / k) }); await scale(k); await sleep(700)
+        const s = await page.evaluate(() => { const c = document.querySelector('.dv-stage canvas'), r = c.getBoundingClientRect(); return { px: c.width, css: r.width, left: !!document.querySelector('.dv-left'), right: !!document.querySelector('.dv-right') } })
+        assert(Math.abs(s.px - s.css * k) < 0.1, `at ${k}: ${s.px} pixels drawn for ${s.css * k}`); assert(s.css >= 190, `at ${k}: the photo has ${s.css} px left`); assert(s.right && s.left === (k === 1.5), `at ${k}: wrong panels`)
+        assert(!(await lost()).length, `at ${k}, Develop: ${await lost()}`); await shot(`14b-size-${k}`)
+        await page.keyboard.press('g'); await sleep(400); assert(!(await lost()).length, `at ${k}, Library: ${await lost()}`); await page.keyboard.press('d'); await settled()
+      }
+      await page.getByRole('button', { name: /^Show left panel/ }).click(); assert(await page.locator('.dv-left').count() && !(await page.locator('.dv-right').count()), 'the panels did not take turns')
+    } finally { await page.setViewportSize(size); await scale(0); await sleep(500) }
+    assert(await page.locator('.dv-left').count() && await page.locator('.dv-right').count(), 'the panels did not come back')
+  })
   await check('edit made right before the window goes away is kept', async () => {
     const stored = async () => (await j(`/api/photos/${id}/edit`)).edit?.basic.contrast
     await slider('Contrast', 1); await page.goto('about:blank'); await until('last-moment save', async () => (await stored()) === 10, 3000)

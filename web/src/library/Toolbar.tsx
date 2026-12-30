@@ -1,7 +1,8 @@
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, Columns2, Copy, FastForward, Filter, Grid3x3, Image, LayoutGrid, SwatchBook } from 'lucide-react'
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, Columns2, Copy, FastForward, Filter, Grid3x3, Image, LayoutGrid, PanelLeft, PanelRight, SwatchBook } from 'lucide-react'
 import { useLib, useLibrary } from '../state/library'
 import { useSession } from '../shell/session'
-import { setPref, usePrefs } from '../shell/prefs'
+import { panels, setPref, usePrefs } from '../shell/prefs'
+import { useRoom } from '../shell/panels'
 import { openBatch, openSync } from '../shell/dialogs'
 import { Button, IconButton, Select } from '../ui/kit'
 import { filterCount } from './FilterBar'
@@ -16,8 +17,9 @@ export function Toolbar() {
   const { view, setView, sort, setSort, thumbSize, setThumbSize, filter } = useLib('view', 'setView', 'sort', 'setSort', 'thumbSize', 'setThumbSize', 'filter')
   const total = useLibrary((s) => s.visible.length), sel = useLibrary((s) => s.selection.size), active = useLibrary((s) => s.photos.get(s.activeId!))
   const auto = useSession((s) => !!s.settings.autoAdvance), grid = usePrefs((s) => s.grid), bar = usePrefs((s) => s.filterBar)
-  const nf = filterCount(filter)
+  const nf = filterCount(filter), tight = useRoom() !== 'both', { left, right } = panels.use()
   return <div className="tbar" role="toolbar" aria-label="Library">
+    {tight && <IconButton label={left ? 'Hide folders and collections' : 'Show folders and collections'} active={left} onClick={() => panels.toggle('left')}><PanelLeft size={16} /></IconButton>}
     <span className="grp">
       {VIEWS.map(([v, label, keys, Icon]) => <IconButton key={v} label={label} keys={keys} active={view === v} onClick={() => setView(v)}><Icon size={16} /></IconButton>)}
     </span>
@@ -36,6 +38,7 @@ export function Toolbar() {
     <span className="sp" />
     <span className="count num" aria-live="polite">{sel > 0 ? `${sel.toLocaleString()} of ${total.toLocaleString()} selected` : nPhotos(total)}</span>
     {sel > 1 && <Button icon={<Copy size={14} />} title="Sync settings: copy the highlighted photo’s settings to the others" aria-label="Sync settings" onClick={() => openSync()}><span className="lbl">Sync settings</span></Button>}
-    <Button variant={sel ? 'primary' : 'default'} disabled={!sel} icon={<SwatchBook size={15} />} title="Apply a batch edit recipe  (Shift+R)" onClick={() => openBatch()}>{sel > 1 ? `Apply recipe to ${sel.toLocaleString()}` : 'Apply recipe'}</Button>
+    <Button variant={sel ? 'primary' : 'default'} disabled={!sel} icon={<SwatchBook size={15} />} title="Apply a batch edit recipe  (Shift+R)" onClick={() => openBatch()}><span className="lbl2">{sel > 1 ? `Apply recipe to ${sel.toLocaleString()}` : 'Apply recipe'}</span></Button>
+    {tight && <IconButton label={right ? 'Hide quick develop and details' : 'Show quick develop and details'} active={right} onClick={() => panels.toggle('right')}><PanelRight size={16} /></IconButton>}
   </div>
 }

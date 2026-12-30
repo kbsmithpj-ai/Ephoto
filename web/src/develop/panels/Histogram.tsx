@@ -3,6 +3,7 @@ import { useDevOf } from '../../state/develop'
 import { useLibrary } from '../../state/library'
 import { dev, patch } from '../actions'
 import { cx } from '../../ui/kit'
+import { pixelRatio } from '../../ui/pixels'
 import { clamp, localPart } from '../geometry'
 import { cap, signed, useDrag } from '../params'
 import { onHistogram, onReadout } from '../view'
@@ -15,7 +16,7 @@ export function Histogram() {
   const [clip, setClip] = useState({ low: false, high: false }), [zone, setZone] = useState<number | null>(null), [pointer, setPointer] = useState(false)
   useEffect(() => onHistogram((h) => {
     const c = cv.current; if (!c) return
-    const k = devicePixelRatio, w = Math.round(c.clientWidth * k), H = Math.round(c.clientHeight * k)
+    const k = pixelRatio(), w = Math.round(c.clientWidth * k), H = Math.round(c.clientHeight * k)
     if (c.width !== w || c.height !== H) { c.width = w; c.height = H }
     const g = c.getContext('2d')!; g.clearRect(0, 0, w, H)
     // scale to the bulk of the picture, not to a single clipped or black spike

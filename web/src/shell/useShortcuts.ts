@@ -8,7 +8,7 @@ import { LABELS } from '../library/marks'
 import { lib, useLibrary } from '../state/library'
 import { openBatch, openCopySettings, openExport, openImport, openRemove, openSettings, openShortcuts, openSync } from './dialogs'
 import { goCompare, goDevelop, goGrid, goLoupe } from './nav'
-import { setPref, togglePanels, usePrefs } from './prefs'
+import { panels, setPref, usePrefs } from './prefs'
 import { undoLast } from './session'
 import { listen } from '../ui/kit'
 
@@ -70,7 +70,7 @@ function handle(e: KeyboardEvent): void | false {
     case 'Escape': return grid ? s.selectNone() : goGrid()
     case ' ': case 'Enter': if (within(e.target, 'button, a, input, [role=slider]')) return false; return grid ? goLoupe() : k === ' ' ? toggleZoom() : goGrid()
     // Lightroom's Tab hides the side panels. Once focus is on a control, Tab moves focus as usual.
-    case 'Tab': return e.shiftKey || (document.activeElement && document.activeElement !== document.body) ? false : togglePanels()
+    case 'Tab': return e.shiftKey || (document.activeElement && document.activeElement !== document.body) ? false : panels.toggleAll()
   }
   if (/^[0-5]$/.test(k)) return act.rate(+k, one)
   if (/^[6-9]$/.test(k)) return act.label(LABELS[+k - 6], one)

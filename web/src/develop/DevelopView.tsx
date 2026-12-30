@@ -9,7 +9,7 @@ import { LeftPanel } from './panels/LeftPanel'
 import { RightPanel } from './panels/RightPanel'
 import { Stage } from './Stage'
 import { Toolbar } from './Toolbar'
-import { useUi } from './ui'
+import { panels, useUi } from './ui'
 import './develop.css'
 
 /** The open photo follows the library's active photo. */
@@ -31,7 +31,7 @@ function useActivePhoto() {
 export default function DevelopView() {
   useActivePhoto()
   useDevelopKeys()
-  const { left, right, film } = useUi(), ready = useDevelop((s) => !!s.info), failed = useDevelop((s) => s.loading === 'error')
+  const film = useUi((s) => s.film), { left, right } = panels.use(), ready = useDevelop((s) => !!s.info), failed = useDevelop((s) => s.loading === 'error')
   return (
     <div className="dv" data-failed={failed || undefined} onContextMenu={(e) => { if ((e.target as Element).closest('.dv-stage')) e.preventDefault() }}>
       <Toolbar />

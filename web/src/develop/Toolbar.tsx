@@ -7,7 +7,7 @@ import { Button, IconButton, useMenu } from '../ui/kit'
 import { dev, ui } from './actions'
 import { onRelease } from './params'
 import { currentView, zoomTo } from './view'
-import { useUi } from './ui'
+import { panels, useUi } from './ui'
 
 function Zoom() {
   const view = useUi((s) => s.view), stage = useUi((s) => s.stage), cropping = useUi((s) => !!s.crop), menu = useMenu()
@@ -21,7 +21,7 @@ function Zoom() {
   return <div className="dv-zoom" role="group" aria-label="Zoom">
     {([['Fit', 'Fit in window  (Z)', 'fit', view.mode === 'fit'], ['Fill', 'Fill the window', 'fill', view.mode === 'fill'], ['100%', 'Actual pixels  (Z)', 1, at(1)]] as const).map(([label, title, to, on]) =>
       <button type="button" key={label} disabled={cropping} className={on ? 'on' : ''} title={title} onClick={() => zoomTo(to)}>{label}</button>)}
-    <button type="button" disabled={cropping} className="num pct" title="More zoom levels" onClick={(e) => menu.open(e, items)}>{cropping ? 'Crop' : none ? '' : at(1) || view.mode !== 'free' ? `${pct}%` : <b>{pct}%</b>}</button>
+    <button type="button" disabled={cropping} className="num pct" title="More zoom levels  (− and +)" onClick={(e) => menu.open(e, items)}>{cropping ? 'Crop' : none ? '' : at(1) || view.mode !== 'free' ? `${pct}%` : <b>{pct}%</b>}</button>
     {menu.node}
   </div>
 }
@@ -36,11 +36,11 @@ function UndoRedo() {
 
 export function Toolbar() {
   const { before, clipboard: clip } = useDevOf('before', 'clipboard'), split = useDevelop((s) => s.compareSplit !== null), ready = useDevelop((s) => !!s.info), edited = useDevelop((s) => !!s.info && (s.index > 0 || s.history[0]?.label === 'Opened'))
-  const { left, right, film } = useUi(), n = useLibrary((s) => s.selection.size), menu = useMenu()
+  const film = useUi((s) => s.film), { left, right } = panels.use(), n = useLibrary((s) => s.selection.size), menu = useMenu()
   const name = useLibrary((s) => s.photos.get(s.activeId ?? '')?.fileName ?? '')
   return (
     <div className="dv-bar" role="toolbar" aria-label="Develop tools">
-      <IconButton label={left ? 'Hide left panel' : 'Show left panel'} keys="Tab hides both" active={false} onClick={() => ui().set({ left: !left })}><PanelLeft size={16} /></IconButton>
+      <IconButton label={left ? 'Hide left panel' : 'Show left panel'} keys="Tab hides both" active={false} onClick={() => panels.toggle('left')}><PanelLeft size={16} /></IconButton>
       <UndoRedo />
       <span className="gap" />
       <Zoom />
@@ -55,7 +55,7 @@ export function Toolbar() {
       <Button size="sm" icon={<WandSparkles size={14} />} title="Apply a batch recipe to the selected photos  (Shift R)" onClick={() => openBatch()}><span className="lbl">Recipes</span></Button>
       <span className="gap" />
       <IconButton label={film ? 'Hide filmstrip' : 'Show filmstrip'} onClick={() => ui().set({ film: !film })}><PanelBottom size={16} /></IconButton>
-      <IconButton label={right ? 'Hide right panel' : 'Show right panel'} keys="Tab hides both" onClick={() => ui().set({ right: !right })}><PanelRight size={16} /></IconButton>
+      <IconButton label={right ? 'Hide right panel' : 'Show right panel'} keys="Tab hides both" onClick={() => panels.toggle('right')}><PanelRight size={16} /></IconButton>
       {menu.node}
     </div>
   )

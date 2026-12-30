@@ -3,6 +3,7 @@ import { create } from 'zustand'
 import { api } from '../api/client'
 import type { Photo } from '../types/models'
 import { cx as classes, drag, MAC } from '../ui/kit'
+import { usePixelRatio } from '../ui/pixels'
 import { preload } from './Thumb'
 
 /** a box and the size it has on screen */
@@ -22,7 +23,7 @@ export const toggleZoom = () => useZoom.setState((v) => (v.zoom ? FIT : { zoom: 
 /** Fit / zoomed preview with drag to pan */
 export function ZoomPane({ photo, onContextMenu }: { photo: Photo; onContextMenu?(e: React.MouseEvent): void }) {
   const view = useZoom(), onView = useZoom.setState
-  const { box, dim } = useSize()
+  const { box, dim } = useSize(), dpr = usePixelRatio()
   const [ready, setReady] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
   const big = api.thumbUrl(photo, 1600), small = api.thumbUrl(photo, 512)
@@ -31,7 +32,7 @@ export function ZoomPane({ photo, onContextMenu }: { photo: Photo; onContextMenu
     return preload(big, () => setReady(big), () => setFailed(true))
   }, [big])
   const a = photo.aspect || 1.5
-  const fitW = Math.min(dim.w, dim.h * a), dpr = devicePixelRatio || 1
+  const fitW = Math.min(dim.w, dim.h * a)
   const zoomW = Math.max((a >= 1 ? 1600 : 1600 * a) / dpr, fitW * 1.6)
   const w = view.zoom ? zoomW : fitW, h = w / a
   const clampC = (c: number, size: number, avail: number) => (size <= avail ? 0.5 : Math.min(1 - avail / size / 2, Math.max(avail / size / 2, c)))

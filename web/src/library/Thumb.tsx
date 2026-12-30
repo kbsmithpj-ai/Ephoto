@@ -1,9 +1,10 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
 import type { Photo } from '../types/models'
+import { pixelRatio } from '../ui/pixels'
 
 /** smallest server size that stays sharp at this many CSS pixels */
-export const thumbSizeFor = (cssLongEdge: number): 256 | 512 | 1600 => { const px = cssLongEdge * Math.min(devicePixelRatio || 1, 2); return px <= 280 ? 256 : px <= 760 ? 512 : 1600 }
+export const thumbSizeFor = (cssLongEdge: number): 256 | 512 | 1600 => { const px = cssLongEdge * Math.min(pixelRatio(), 4); return px <= 280 ? 256 : px <= 760 ? 512 : 1600 }
 
 /** decodes a picture off screen; returns a function that drops the request */
 export function preload(url: string, done: () => void, failed?: () => void) {

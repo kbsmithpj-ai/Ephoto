@@ -9,13 +9,12 @@ import { nudgeCrop, swapCropAspect } from './tools/CropTool'
 import { deleteHeal, rerollHeal } from './tools/heal'
 import { startMask } from './tools/MaskPanel'
 import { toggleZoom, zoomBy } from './view'
-import { CROP_OVERLAYS, type CropOverlay } from './ui'
+import { CROP_OVERLAYS, panels, type CropOverlay } from './ui'
 
 const typing = (t: EventTarget | null) => { const e = t as HTMLElement | null; return !!e?.closest?.('input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select, [contenteditable=true]') }
 const blocked = (e: KeyboardEvent) => e.defaultPrevented || e.isComposing || typing(e.target) || !!document.querySelector('dialog[open], .menu')
 const zoomCentre = (f: number) => { const s = ui().stage; zoomBy(f, [s.w / 2, s.h / 2]) }
 
-function togglePanels() { const { left, right } = ui(), show = !(left || right); ui().set({ left: show, right: show }) }
 function openMask(k: 'brush' | 'linear' | 'radial') { if (dev().tool !== 'mask') setTool('mask'); startMask(k) }
 function escape(): boolean {
   const u = ui(), d = dev()
@@ -49,8 +48,6 @@ function handle(e: KeyboardEvent): boolean {
       case 'r': if (!e.shiftKey) return false; d.resetAll(); break
       case '[': case '{': rotate90(-1); break
       case ']': case '}': rotate90(1); break
-      case '=': case '+': zoomCentre(1.4); break
-      case '-': zoomCentre(1 / 1.4); break
       case "'": void act.virtualCopy(); break
       default: return false
     }
@@ -70,7 +67,7 @@ function handle(e: KeyboardEvent): boolean {
       // moving through controls by keyboard keeps working; after a click or drag Tab hides the panels
       const el = document.activeElement as HTMLElement | null
       if (e.shiftKey || (el && el !== document.body && !pointerLast)) { mark(false); return false }
-      el?.blur(); togglePanels(); break
+      el?.blur(); panels.toggleAll(); break
     }
     case 'Delete': case 'Backspace': if (heal) return deleteHeal(); if (!mask || !d.activeMaskId) return false; deleteMask(d.activeMaskId); break
     case 'r': if (e.shiftKey) return false; setTool('crop'); break
@@ -79,6 +76,8 @@ function handle(e: KeyboardEvent): boolean {
     case 'k': openMask('brush'); break
     case 'm': openMask(e.shiftKey ? 'radial' : 'linear'); break
     case 'z': toggleZoom(); break
+    case '=': case '+': zoomCentre(1.4); break // with Cmd / Ctrl these size the whole window: the browser or the Mac app does that
+    case '-': zoomCentre(1 / 1.4); break
     case 'y': d.set({ compareSplit: d.compareSplit === null ? 0.5 : null, before: false }); break
     case 'j': { const on = !(d.clipping.shadows && d.clipping.highlights); d.set({ clipping: { shadows: on, highlights: on } }); break }
     case 'v': { const on = !d.edit.bw.enabled; d.update({ bw: { enabled: on } }, on ? 'Black & white' : 'Color'); break }

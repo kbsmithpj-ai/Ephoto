@@ -16,6 +16,9 @@ On a Mac, `mac/Ephoto.swift` is the window: it starts `start.sh` from inside the
 and shows the page in a WKWebView. It asks the page to save (`window.ephotoSave`) before it quits. `mac/build.sh` makes the app, `mac/install.sh` installs it,
 `mac/test.sh` checks both on GitHub's Macs. A tag like `v1.1.0` publishes a release, which is what the install line downloads.
 
+The View menu sets the size of everything (`pageZoom`); WebKit leaves that out of `devicePixelRatio`, so the app passes the real figure and `web/src/ui/pixels.ts` is the only
+place to read it. Bigger text means fewer CSS pixels: below 960 the side panels take turns (`web/src/shell/panels.ts`), so check new UI at 500 × 300 too.
+
 ## Performance budget
 | Action | Target |
 |---|---|

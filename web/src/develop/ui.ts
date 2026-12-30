@@ -1,6 +1,7 @@
 /** Develop view UI state: panels, tool options, canvas view. Never holds edit data. */
 import { create } from 'zustand'
 import { fieldsOf } from '../ui/fields'
+import { sidePanels } from '../shell/panels'
 import { store, stored } from '../ui/stored'
 import type { EditParams, HealOp, HslChannel, MaskComponent } from '../types/edits'
 import type { BlemishCandidate, Preset } from '../types/models'
@@ -66,6 +67,7 @@ export const useUi = create<UiState>((set) => ({
   patch(k, p) { set((s) => ({ [k]: { ...s[k], ...p } }) as Partial<UiState>) },
 }))
 
+export const panels = sidePanels(useUi, () => 'right')
 
 export const useUiOf = fieldsOf(useUi)
 /** has any of these fields been replaced? */

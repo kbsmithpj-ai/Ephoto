@@ -41,6 +41,8 @@ You don't need to install Python yourself on any of them.
 | Make my own recipe | Edit one photo, right-click it → **New recipe from this edit** |
 | Copy one photo's settings to others | Select them all, click the finished one so it is highlighted → **Sync settings** |
 | Export | Select photos → **Export** |
+| Make all text and tools bigger or smaller | `⌘ +` and `⌘ −`, back to normal with `⌘ 0` (`Ctrl` on Windows and Linux). On a Mac it is in the **View** menu too, up to three times the normal size. When there is only room for one side panel, the panel buttons in the toolbar switch between them |
+| Zoom in on the photo | `Z`, or `+` and `−` in Develop |
 | See every shortcut | `?` |
 
 The film looks are Ephoto's own interpretations of the Fujifilm simulations. They are close in spirit, not identical to the camera.

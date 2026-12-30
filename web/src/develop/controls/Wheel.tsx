@@ -1,14 +1,15 @@
 import { useEffect, useRef } from 'react'
 import type { GradeWheel } from '../../types/edits'
+import { usePixelRatio } from '../../ui/pixels'
 import { clamp, degrees, localPt } from '../geometry'
 import { useDrag } from '../params'
 
 /** Hue/saturation wheel. Drag the dot; Shift keeps the hue, Cmd/Ctrl moves slowly, double-click resets. */
 export function Wheel({ label, value, size, onChange, onCommit }: { label: string; value: GradeWheel; size: number; onChange(v: Pick<GradeWheel, 'hue' | 'sat'>): void; onCommit(): void }) {
   const cv = useRef<HTMLCanvasElement>(null)
-  const R = size / 2
+  const R = size / 2, k = usePixelRatio()
   useEffect(() => {
-    const c = cv.current!, k = devicePixelRatio, n = Math.round(size * k); c.width = c.height = n
+    const c = cv.current!, n = Math.round(size * k); c.width = c.height = n
     const g = c.getContext('2d')!, im = g.createImageData(n, n), m = n / 2
     for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
       const dx = x + 0.5 - m, dy = y + 0.5 - m, d = Math.hypot(dx, dy) / m
@@ -18,7 +19,7 @@ export function Wheel({ label, value, size, onChange, onCommit }: { label: strin
       im.data[i] = f(0) * 255; im.data[i + 1] = f(8) * 255; im.data[i + 2] = f(4) * 255; im.data[i + 3] = 255 * clamp((1 - d) * m, 0, 1)
     }
     g.putImageData(im, 0, 0)
-  }, [size])
+  }, [size, k])
   const a = (value.hue * Math.PI) / 180, px = R + Math.cos(a) * (value.sat / 100) * R, py = R - Math.sin(a) * (value.sat / 100) * R
   const down = useDrag((e) => {
     const [atX, atY] = localPt(e.currentTarget, e)

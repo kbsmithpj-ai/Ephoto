@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { FolderPlus, SearchX } from 'lucide-react'
 import { useLib, useLibrary } from '../state/library'
 import { EMPTY_FILTER } from '../types/models'
-import { usePrefs } from '../shell/prefs'
+import { panels, usePrefs } from '../shell/prefs'
 import { openImport } from '../shell/dialogs'
 import { FirstRun } from '../shell/FirstRun'
 import { Button } from '../ui/kit'
@@ -32,7 +32,7 @@ function Hud() {
 
 export default function LibraryView() {
   const view = useLibrary((s) => s.view), any = useLibrary((s) => s.photos.size > 0), none = useLibrary((s) => !s.visible.length)
-  const { left, right, filterBar } = usePrefs()
+  const filterBar = usePrefs((s) => s.filterBar), { left, right } = panels.use()
   useEffect(() => useZoom.setState(FIT), [view])
   if (!any) return <FirstRun />
   return <div className="lib">

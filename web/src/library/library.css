@@ -81,3 +81,7 @@
 @media (min-width: 2200px) { .panel { width: 270px; } .panel.right { width: 330px; } }
 @container (max-width: 800px) { .tbar .count { display: none; } }
 @container (max-width: 700px) { .tbar .btn .lbl { display: none; } .tbar .thumbsize { width: 56px; } }
+/* a small window, or everything made bigger */
+@container (max-width: 590px) { .tbar .lbl2 { display: none; } }
+@container (max-width: 540px) { .tbar .thumbsize, .tbar .marks .dots { display: none; } }
+@media (max-width: 699px) { .lib { position: relative; } .lib > .panel { position: absolute; z-index: 20; inset: 0 auto 44px 0; box-shadow: var(--shadow); } .lib > .panel.right { inset: 0 0 44px auto; } }

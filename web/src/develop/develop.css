@@ -25,6 +25,10 @@
 .dv .btn.on, .dv-zoom button.on, .dv-list button.on, .dv-strip button.on, .dv-kinds button.on, .dv-files button.on { background: var(--accent-bg); color: var(--accent); }
 .dv-zoom { display: flex; gap: 1px; } .dv-zoom button { height: 24px; padding: 0 8px; border-radius: var(--r-1); } .dv-zoom button:disabled { color: var(--fg-3); background: none; } .dv-zoom .pct { min-width: 46px; color: var(--fg-2); } .dv-zoom .pct b { font-weight: 500; color: var(--accent); }
 @media (max-width: 1240px) { .dv-bar .lbl { display: none; } .dv-bar .btn { width: 28px; padding: 0; } }
+@media (max-width: 580px) { .dv-bar .gap { width: 2px; } .dv-name { padding: 0; } }
+@media (max-width: 500px) { .dv-zoom button:nth-child(2) { display: none; } }
+/* very little height: the sliders matter more */
+@media (max-height: 430px) { .dv-hist { display: none; } }
 
 /* stage */
 .dv-stage { flex: 1; position: relative; min-height: 0; overflow: hidden; background: var(--bg-0); outline: 0; touch-action: none; }

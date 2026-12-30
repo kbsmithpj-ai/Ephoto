@@ -28,8 +28,8 @@ export function TopBar() {
     </div>
     <div className="top-mid">{!dev && any && <SearchBox />}</div>
     <Jobs />
-    <Button variant="ghost" icon={<FolderPlus size={15} />} title="Import photos" onClick={openImport}>Import</Button>
-    <Button variant="ghost" icon={<Upload size={15} />} disabled={!n} title={n ? undefined : 'Select photos to export'} onClick={() => openExport()}>{n > 1 && !dev ? `Export ${n.toLocaleString()}` : 'Export'}</Button>
+    <Button variant="ghost" icon={<FolderPlus size={15} />} title="Import photos" onClick={openImport}><span className="lbl">Import</span></Button>
+    <Button variant="ghost" icon={<Upload size={15} />} disabled={!n} title={n ? 'Export photos' : 'Select photos to export'} onClick={() => openExport()}><span className="lbl">{n > 1 && !dev ? `Export ${n.toLocaleString()}` : 'Export'}</span></Button>
     <IconButton label="Keyboard shortcuts" keys="?" onClick={openShortcuts}><CircleHelp size={16} /></IconButton>
     <IconButton label="Settings" onClick={openSettings}><Settings2 size={16} /></IconButton>
   </header>

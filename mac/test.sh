@@ -13,6 +13,7 @@ photos() { ask photos 'd=d if isinstance(d, list) else d["photos"]; print(*[p["i
 seen() { [ "$(photos | wc -w)" -eq 2 ]; }
 mono() { [ "$(for i in $(photos); do ask "photos/$i/edit" 'e=d.get("edit") or d; print((e.get("bw") or {}).get("enabled", False))'; done | grep -c True)" -eq "$1" ]; }
 drawn() { [ -n "$(find "$HOME/Ephoto/thumbs" -type f)" ]; }
+sized() { [ "$(defaults read io.github.kbsmithpj-ai.ephoto size)" = "$1" ]; }
 key() { osascript -e 'tell application "Ephoto" to activate' -e "tell application \"System Events\" to $1"; sleep 1; }
 
 codesign --verify --deep --strict dist/Ephoto.app
@@ -35,6 +36,19 @@ wait_for "the edit to be saved" 10 mono 1
 if [ "$(uname -m)" = arm64 ]; then wait_for "the app's own window to draw the edited photo" 30 drawn; say "drew the edited RAF in the app's own window"
 else say "drawing not checked: GitHub's Intel Macs have no graphics chip"; fi
 screencapture -x mono.png || true
+key 'keystroke "=" using command down' # Command + without Shift
+key 'keystroke "+" using command down'
+key 'keystroke "=" using command down'
+sleep 3
+screencapture -x bigger.png || true
+wait_for "Command + to make everything bigger" 5 sized 1.5
+key 'keystroke "0" using command down'
+wait_for "Command 0 to bring the normal size back" 5 sized 1
+key 'keystroke "-" using command down'
+wait_for "Command - to make everything smaller" 5 sized 0.9
+key 'keystroke "=" using command down'
+for _ in 1 2 3 4; do key 'keystroke "=" using command down'; done
+wait_for "the size to go up again" 5 sized 1.75
 osascript -e 'tell application "Ephoto" to activate' -e 'tell application "System Events" to keystroke "v"' -e 'tell application "Ephoto" to quit'
 wait_for "Ephoto and its server to stop" 20 down
 SECONDS=0
@@ -43,6 +57,8 @@ wait_for "the second start" 60 up
 say "second start: $SECONDS s"
 wait_for "the library to come back" 10 seen
 wait_for "the change made just before quitting" 1 mono 0
+sleep 3
+screencapture -x bigger-again.png || true # the size is remembered
 pkill -KILL -x Ephoto
 wait_for "the server to stop after a crash" 20 down
 shasum -c before.txt
