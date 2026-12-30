@@ -20,7 +20,7 @@ function useActivePhoto() {
     const off = useLibrary.subscribe((a, b) => {
       if (a.activeId === b.activeId || !a.activeId) return
       const cur = dev().photoId
-      // Cmd/Ctrl-clicking more photos builds a group around the one being edited, so Sync keeps its source
+      // Cmd/Ctrl-clicking more photos builds a group around the one being edited, so that its edit can go to all of them
       if (cur && a.selection !== b.selection && a.selection.size > b.selection.size && a.selection.has(cur) && b.selection.has(cur)) return useLibrary.setState({ activeId: cur })
       if (a.activeId !== cur) openPhoto(a.activeId)
     })

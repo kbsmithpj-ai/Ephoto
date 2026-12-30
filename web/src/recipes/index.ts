@@ -136,7 +136,7 @@ export function runRecipe(r: Recipe, idsIn: string[], on: (p: RecipeProgress) =>
       const size = (): Photo => { if (!photo?.width || !photo.height) throw new Error('This photo is no longer in the library'); return photo }
       if (s.type === 'export') exportsOf.set(id, [...(exportsOf.get(id) ?? []), { settings: s.settings, edit: e }])
       else if (s.type === 'blemish') edits.set(id, addSpots(e, (await api.detectBlemishes(id, { scope: s.scope, sensitivity: s.sensitivity }, signal)).spots, size()))
-      else edits.set(id, await applyStep(e, s, photo, { size, preset: (p) => presets.get(p), analyze: () => analyze(id) }))
+      else edits.set(id, await applyStep(e, s, photo, { size, preset: (p) => presets.get(p), analyze: () => analyze(id), info: () => api.info(id, signal) }))
     }
 
     // finished edits are saved in small batches while the rest are still being worked on
@@ -264,7 +264,7 @@ const list = (v: string[]) => (v.length < 2 ? v.join('') : `${v.slice(0, -1).joi
 export function describeStep(s: RecipeStep, presetName?: string): string {
   switch (s.type) {
     case 'preset': { const n = presetName ?? BUILTIN_PRESETS.find((p) => p.id === s.presetId)?.name; return `Apply ${n ? `“${n}”` : 'a saved preset'}${s.amount === 100 ? '' : ` at ${Math.round(s.amount)}%`}` }
-    case 'settings': { const n = SECTIONS.filter((x) => s.sections.includes(x.key)).map((x) => x.label.toLowerCase()); return n.length ? `Set ${n.length > 3 ? `${n.length} groups of settings` : list(n)}` : 'Set nothing yet' }
+    case 'settings': { const n = SECTIONS.filter((x) => s.sections.includes(x.key)).map((x) => x.label.toLowerCase()); return n.length ? `Set ${n.length > 3 ? `${n.length} groups of settings` : list(n)}${s.fit ? ', fitted to each photo' : ''}` : 'Set nothing yet' }
     case 'autoTone': return `Correct light automatically${s.strength >= 100 ? '' : `, ${Math.round(s.strength)}% strength`}`
     case 'autoWb': return 'Balance color automatically'
     case 'matchExposure': return 'Match brightness across the group'

@@ -1,7 +1,7 @@
 import { MAC, type MenuItem } from '../ui/kit'
 import { lib, useLibrary } from '../state/library'
 import { useDevelop } from '../state/develop'
-import { openBatch, openCopySettings, openExport, openLocate, openRecipeFromPhoto, openRemove, openSync } from '../shell/dialogs'
+import { openBatch, openCopySettings, openExport, openLocate, openRecipeFromPhoto, openRemove, openApply } from '../shell/dialogs'
 import { applyPresetTo, copySettings, nPhotos, pasteToSelection, resetEdits, runRecipeJob, useStyles } from '../batch/run'
 import type { Preset } from '../types/models'
 import { PRESET_GROUPS } from '../presets'
@@ -35,7 +35,7 @@ export function photoMenu(id: string): MenuItem[] {
     { label: 'Copy settings', keys: `${mod}C`, onSelect: () => void copySettings(id) },
     { label: 'Copy chosen settings…', keys: `${mod}⇧C`, onSelect: () => openCopySettings(id) },
     { label: clip?.fromName ? `Paste settings from ${clip.fromName}` : 'Paste settings', keys: `${mod}V`, disabled: !clip, onSelect: () => void pasteToSelection(ids) },
-    ...(many ? [{ label: 'Sync settings…', keys: `${mod}⇧S`, onSelect: () => openSync(ids) }] : []),
+    { label: 'Apply edit to others…', keys: `${mod}⇧S`, onSelect: () => openApply(ids, first.edited ? id : undefined) },
     { label: 'New recipe from this edit…', disabled: !first.edited, onSelect: () => openRecipeFromPhoto(id) },
     { label: many ? 'Remove edits' : 'Remove edit', disabled: !ids.some((i) => s.photos.get(i)?.edited), onSelect: () => void resetEdits(ids) },
     'sep',

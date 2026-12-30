@@ -1,6 +1,6 @@
 import { ArrowLeftRight, ClipboardCopy, ClipboardPaste, Columns2, Layers, PanelBottom, PanelLeft, PanelRight, Redo2, RotateCcw, Undo2, WandSparkles } from 'lucide-react'
 import { mod } from '../library/photoMenu'
-import { openBatch, openCopySettings, openSync } from '../shell/dialogs'
+import { openApply, openBatch, openCopySettings } from '../shell/dialogs'
 import { useDevelop, useDevOf } from '../state/develop'
 import { useLibrary } from '../state/library'
 import { Button, IconButton, useMenu } from '../ui/kit'
@@ -36,7 +36,7 @@ function UndoRedo() {
 
 export function Toolbar() {
   const { before, clipboard: clip } = useDevOf('before', 'clipboard'), split = useDevelop((s) => s.compareSplit !== null), ready = useDevelop((s) => !!s.info), edited = useDevelop((s) => !!s.info && (s.index > 0 || s.history[0]?.label === 'Opened'))
-  const film = useUi((s) => s.film), { left, right } = panels.use(), n = useLibrary((s) => s.selection.size), menu = useMenu()
+  const film = useUi((s) => s.film), { left, right } = panels.use(), others = useLibrary((s) => s.selection.size - +s.selection.has(s.activeId ?? '')), menu = useMenu()
   const name = useLibrary((s) => s.photos.get(s.activeId ?? '')?.fileName ?? '')
   return (
     <div className="dv-bar" role="toolbar" aria-label="Develop tools">
@@ -49,9 +49,9 @@ export function Toolbar() {
       <IconButton label="Split before and after" keys="Y" active={split} onClick={() => dev().set({ compareSplit: split ? null : 0.5, before: false })}><Columns2 size={16} /></IconButton>
       <IconButton label="Reset all edits" keys={`${mod}⇧R`} disabled={!edited} onClick={() => dev().resetAll()}><RotateCcw size={15} /></IconButton>
       <div className="dv-name" title={name}>{name}</div>
-      <Button size="sm" variant="ghost" icon={<ClipboardCopy size={14} />} disabled={!ready} title={`Copy settings  (${mod}C). Right-click to choose which.`} onClick={() => dev().copy()} onContextMenu={(e) => menu.open(e, [{ label: 'Copy settings', keys: `${mod}C`, onSelect: () => dev().copy() }, { label: 'Choose what to copy…', keys: `${mod}⇧C`, onSelect: () => openCopySettings(dev().photoId ?? undefined) }])}><span className="lbl">Copy</span></Button>
+      <Button size="sm" variant="ghost" icon={<ClipboardCopy size={14} />} disabled={!ready} title={`Copy settings  (${mod}C). Right-click to choose which.`} onClick={() => dev().copy()} onContextMenu={(e) => menu.open(e, [{ label: 'Copy settings', keys: `${mod}C`, onSelect: () => dev().copy() }, { label: 'Choose what to copy…', keys: `${mod}⇧C`, onSelect: () => openCopySettings(dev().photoId!) }])}><span className="lbl">Copy</span></Button>
       <Button size="sm" variant="ghost" icon={<ClipboardPaste size={14} />} disabled={!clip || !ready} title={clip ? `Paste settings from ${clip.fromName}  (${mod}V)` : 'Copy settings from a photo first'} onClick={() => dev().paste()}><span className="lbl">Paste</span></Button>
-      <Button size="sm" variant="ghost" icon={<Layers size={14} />} disabled={n < 2 || !ready} title={n < 2 ? 'Select more photos in the filmstrip to sync this edit to them' : `Copy this edit to the other ${n - 1} selected  (${mod}⇧S)`} onClick={() => openSync()}><span className="lbl">{n > 1 ? `Sync ${n}` : 'Sync'}</span></Button>
+      <Button size="sm" variant={others && edited ? 'primary' : 'default'} icon={<Layers size={14} />} disabled={!ready} title={`Give this edit to other photos, fitted to each  (${mod}⇧S)`} aria-label="Apply edit to others" onClick={() => openApply(undefined, dev().photoId ?? undefined)}><span className="lbl">{others ? `Apply to ${others.toLocaleString()} ${others === 1 ? 'other' : 'others'}` : 'Apply to others'}</span></Button>
       <Button size="sm" icon={<WandSparkles size={14} />} title="Apply a batch recipe to the selected photos  (Shift R)" onClick={() => openBatch()}><span className="lbl">Recipes</span></Button>
       <span className="gap" />
       <IconButton label={film ? 'Hide filmstrip' : 'Show filmstrip'} onClick={() => ui().set({ film: !film })}><PanelBottom size={16} /></IconButton>
