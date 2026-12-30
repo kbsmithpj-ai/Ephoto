@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ImageDown } from 'lucide-react'
 import { isFileDrag } from '../library/dnd'
 import { listen } from '../ui/kit'
@@ -7,7 +7,8 @@ import { filesFromDrop, uploadFiles } from './importRun'
 
 /** Drop photos or folders from the desktop anywhere on the window. */
 export function DropToImport() {
-  const [over, setOver] = useState(false)
+  const [over, setOver] = useState(false), zone = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => { if (over) zone.current?.showPopover?.() }, [over]) // above an open dialog
   useEffect(() => {
     let depth = 0
     return listen(window, {
@@ -22,5 +23,5 @@ export function DropToImport() {
       },
     })
   }, [])
-  return over ? <div className="dropzone"><div><ImageDown size={34} strokeWidth={1.4} /><b>Drop to add these photos</b><p>They are copied into Ephoto’s Uploads folder. Use Import to edit photos where they already are.</p></div></div> : null
+  return over ? <div ref={zone} popover="manual" className="dropzone"><div><ImageDown size={34} strokeWidth={1.4} /><b>Drop to add these photos</b><p>They are copied into Ephoto’s Uploads folder. Use Import to edit photos where they already are.</p></div></div> : null
 }

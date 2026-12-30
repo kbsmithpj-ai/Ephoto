@@ -48,6 +48,7 @@ export function ImportDialog({ onClose }: { onClose(): void }) {
           {recipes.length > 0 && <optgroup label="Recipes">{recipes.map((r) => <option key={r.id} value={`recipe:${r.id}`}>{r.name}</option>)}</optgroup>}
           <PresetOptions presets={presets} prefix="preset:" suffix=" presets" />
         </select></label>
+        <p className="hint0">You can also drop photos or folders anywhere on this window.</p>
       </div>
     </div>
   </Dialog>

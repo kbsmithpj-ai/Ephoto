@@ -1,10 +1,13 @@
 /** Starting imports, dropped-file uploads, and what happens once the photos are in. */
 import { api } from '../api/client'
 import { applyPresetTo, nPhotos, runRecipeJob, useStyles } from '../batch/run'
+import { gridNav } from '../library/Grid'
 import { lib } from '../state/library'
 import { uid } from '../types/edits'
-import type { Photo } from '../types/models'
+import { EMPTY_FILTER, type Photo } from '../types/models'
+import { listen } from '../ui/kit'
 import { toast } from '../ui/toast'
+import { closeDialog, useDialogs } from './dialogs'
 import { putJob, useSession, whenJobEnds, type Failure } from './session'
 
 export interface ImportOptions { paths: string[]; recursive: boolean; mode: 'add' | 'copy'; dest?: string; keywords?: string[]; copyright?: string; /** 'recipe:<id>' | 'preset:<id>' | '' */ then?: string }
@@ -18,6 +21,17 @@ async function applyAfter(then: string | undefined, ids: string[]) {
   else { const p = st.presets.find((x) => x.id === id); if (p) await applyPresetTo(p, ids) }
 }
 const showLast = () => { const s = lib(); s.setSource({ kind: 'lastImport' }); if (s.view !== 'develop') s.setView('grid') }
+
+/** put these photos on screen, selected; Develop opens the first. A filter or folder that would hide them gives way. */
+export function showPhotos(ids: string[]) {
+  const s = lib(), hidden = () => { const v = new Set(lib().visible); return ids.some((id) => !v.has(id)) }
+  s.setSource({ kind: 'lastImport' })
+  if (hidden()) s.setFilter(EMPTY_FILTER)
+  if (hidden()) s.setSource({ kind: 'all' }) // some were here from before
+  const chosen = new Set(ids)
+  gridNav.reveal(ids, lib().visible.find((id) => chosen.has(id)))
+  if (s.view !== 'develop') s.setView('grid')
+}
 
 export async function startImport(o: ImportOptions): Promise<void> {
   const first = !lib().photos.size, { then, ...what } = o
@@ -37,25 +51,37 @@ export async function startImport(o: ImportOptions): Promise<void> {
 /** files dropped from the desktop: they are copied into Ephoto's Uploads folder, since a browser can't reveal where they came from */
 export async function uploadFiles(dropped: File[]) {
   const { files, paired } = withoutPairs(dropped)
+  if (useDialogs.getState().open?.kind === 'import') closeDialog() // dropping them was the answer to it
+  // someone who has gone on working while the files copy is not pulled away from it
+  let busy = false
+  const stopWatching = listen(window, { pointerdown() { busy = true }, keydown(e) { if (!['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) busy = true } }, { capture: true })
   const id = 'upload-' + uid(), importId = uid()
   let stop = false, done = 0, i = 0
-  const errors: Failure[] = [], got: Photo[] = []
+  const errors: Failure[] = [], got = new Map<string, Photo>()
   putJob({ id, kind: 'upload', title: `Adding ${nPhotos(files.length)}`, total: files.length, cancel: () => { stop = true } })
   const worker = async () => {
     while (!stop && i < files.length) {
       const f = files[i++]
-      try { const p = await api.upload(f, importId); got.push(p); lib().upsert([p]) } catch (e) { errors.push({ name: f.name, message: (e as Error).message }) }
+      try { const p = await api.upload(f, importId); got.set(p.id, p); lib().upsert([p]) } catch (e) { errors.push({ name: f.name, message: (e as Error).message }) }
       putJob({ id, done: ++done, message: f.name, errors: [...errors] })
     }
   }
   await Promise.all([worker(), worker()])
-  putJob({ id, state: stop ? 'cancelled' : errors.length && !got.length ? 'error' : 'done', cancel: undefined, message: `${nPhotos(got.length)} added${errors.length ? `, ${errors.length} couldn’t be read` : ''}` })
-  if (got.length) {
-    const s = lib(), all = s.source.kind === 'all'
-    toast.success(`${nPhotos(got.length)} added`, errors.length ? said(errors[0]) : paired ? `${paired} camera ${paired === 1 ? 'JPEG was' : 'JPEGs were'} left out because the RAW ${paired === 1 ? 'photo is' : 'photos are'} here.` : undefined, all ? undefined : { label: 'Show them', run: showLast })
+  stopWatching()
+  // a photo the library already had comes back as it was, with the import it came from
+  const ids = [...got.keys()], fresh = [...got.values()].filter((p) => p.importId === importId), old = ids.length - fresh.length
+  const already = old ? `${nPhotos(old)} ${old === 1 ? 'was' : 'were'} here already.` : ''
+  putJob({ id, state: stop ? 'cancelled' : errors.length && !ids.length ? 'error' : 'done', cancel: undefined, message: `${nPhotos(fresh.length)} added${old ? `, ${old} here already` : ''}${errors.length ? `, ${errors.length} couldn’t be read` : ''}` })
+  if (ids.length) {
+    const show = !busy && !useDialogs.getState().open
+    if (show) showPhotos(ids)
+    const pairs = paired ? `${paired} camera ${paired === 1 ? 'JPEG was' : 'JPEGs were'} left out because the RAW ${paired === 1 ? 'photo is' : 'photos are'} here.` : ''
+    const action = show ? undefined : { label: ids.length === 1 ? 'Show it' : 'Show them', run: () => showPhotos(ids.filter((id) => lib().photos.has(id))) }
+    if (fresh.length) toast.success(`${nPhotos(fresh.length)} added`, (errors.length ? said(errors[0]) : [already, pairs].filter(Boolean).join(' ')) || undefined, action)
+    else toast.show(old === 1 ? 'That photo is here already' : 'Those photos are here already', errors.length ? said(errors[0]) : undefined, action)
     const cr = useSession.getState().settings.defaultCopyright
-    const bare = got.filter((p) => !p.copyright).map((p) => p.id)
-    if (cr && bare.length) void s.setMeta({ copyright: cr }, bare)
+    const bare = fresh.filter((p) => !p.copyright).map((p) => p.id)
+    if (cr && bare.length) void lib().setMeta({ copyright: cr }, bare)
   } else if (errors.length) toast.error('Those files couldn’t be added', said(errors[0]))
 }
 

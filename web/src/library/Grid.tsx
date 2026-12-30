@@ -26,6 +26,8 @@ export const gridNav = {
     const id = vertical(layoutNow, s.activeId, d); if (!id) return
     keyMoved = true; extend ? extendTo(id) : s.select(id)
   },
+  /** select these photos and scroll to `first` */
+  reveal(ids: string[], first?: string) { keyMoved = true; lib().setSelection(ids, first) },
   page(d: 1 | -1) { for (let i = 0; i < 4; i++) gridNav.vertical(d, false) },
   edge(end: boolean) { const v = lib().visible; if (v.length) { keyMoved = true; lib().select(end ? v.at(-1)! : v[0]) } },
 }

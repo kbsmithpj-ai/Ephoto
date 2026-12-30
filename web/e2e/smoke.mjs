@@ -197,6 +197,15 @@ try {
     const a = await greys(camera), b = await greys(readFileSync(path.join(dir, f))); assert(Math.abs(a[2] - b[2]) < 14 && Math.abs(a[4] - b[4]) < 24, `greys: camera ${a}, export ${b}`)
     return `camera ${a}, export ${b}; ${(statSync(path.join(dir, f)).size / 1e6).toFixed(1)} MB in ${ms} ms`
   })
+  await check('photos dropped on the window are shown and ready to edit', async () => {
+    const drop = (name, color) => page.evaluate(async ([name, color]) => {
+      const c = document.createElement('canvas'); c.width = 900; c.height = 600; const x = c.getContext('2d'); x.fillStyle = color; x.fillRect(0, 0, 900, 600)
+      const d = new DataTransfer(); d.items.add(new File([await new Promise((ok) => c.toBlob(ok, 'image/jpeg'))], name, { type: 'image/jpeg' }))
+      for (const type of ['dragenter', 'dragover', 'drop']) { document.querySelector('.app').dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: d })); await new Promise((ok) => setTimeout(ok, 60)) }
+    }, [name, color])
+    await page.goto(base); await page.waitForSelector('.cell img', { timeout: 30000 }); await drop('DROP1.jpg', '#a63'); await page.locator('.cell.picked[aria-label^="DROP1"]').waitFor(); await shot('19-dropped')
+    await page.keyboard.press('d'); await settled(); await drop('DROP2.jpg', '#36a'); await page.locator('.fs-cell.act[title="DROP2.jpg"]').waitFor(); await settled(); await shot('20-dropped-develop')
+  })
   await check('originals are byte-for-byte unchanged', async () => { const now = await Promise.all(originals.map(sha)); assert(now.every((h, i) => h === before[i]), 'an original changed!') })
   await check('no page errors', async () => { assert(!errors.length, [...new Set(errors)].join(' | ')) })
 } catch (e) { failed++; report('FAIL', 'setup: ' + e.message) } finally {
