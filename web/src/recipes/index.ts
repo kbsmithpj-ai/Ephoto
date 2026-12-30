@@ -10,7 +10,7 @@ import { clamp } from '../engine/math'
 import { addSpots, applyStep, copyTo, freshBase, matchDeltas, type PhotoSize } from './steps'
 export { BUILTIN_RECIPES } from './builtin'
 
-export interface RecipeProgress { /** photos finished, including failed ones */ done: number; total: number; current: string; errors: { id: string; message: string }[]; outputs: string[] }
+export interface RecipeProgress { /** photos finished, including failed ones */ done: number; total: number; current: string; errors: { id: string; message: string }[]; outputs: string[]; /** photo id -> how many spots were healed; photos without any are left out */ healed: Record<string, number> }
 export interface RecipeRun { promise: Promise<RecipeProgress>; cancel(): void; /** put back each photo's previous edit + metadata, except where it was changed since. Resolves to the number of photos left alone */ undo(): Promise<number> }
 
 type Edits = Record<string, EditParams | null>
@@ -90,8 +90,8 @@ async function resolvePresets(steps: RecipeStep[]): Promise<Map<string, Preset>>
  */
 export function runRecipe(r: Recipe, idsIn: string[], on: (p: RecipeProgress) => void): RecipeRun {
   const ids = [...new Set(idsIn)], ctrl = new AbortController(), { signal } = ctrl
-  const state: RecipeProgress = { done: 0, total: ids.length, current: 'Getting ready', errors: [], outputs: [] }
-  const emit = (current?: string) => { if (current) state.current = current; on({ ...state, errors: [...state.errors], outputs: [...state.outputs] }) }
+  const state: RecipeProgress = { done: 0, total: ids.length, current: 'Getting ready', errors: [], outputs: [], healed: {} }
+  const emit = (current?: string) => { if (current) state.current = current; on({ ...state, errors: [...state.errors], outputs: [...state.outputs], healed: { ...state.healed } }) }
   const failed = new Set<string>()
   const fail = (id: string, e: unknown) => {
     if (failed.has(id) || (signal.aborted && (e as Error)?.name === 'AbortError')) return
@@ -129,13 +129,17 @@ export function runRecipe(r: Recipe, idsIn: string[], on: (p: RecipeProgress) =>
     const exportsOf = new Map<string, { settings: ExportSettings; edit: EditParams }[]>()
     const analysed = new Map<string, Promise<AnalyzeResult>>()
     const analyze = (id: string) => { let a = analysed.get(id); if (!a) analysed.set(id, a = api.analyze(id)); return a }
+    const heals = new Map<string, number>()
     const live = () => ids.filter((id) => !failed.has(id))
 
     const run = async (id: string, s: RecipeStep): Promise<void> => {
       const e = edits.get(id)!, photo = photoOf(id)
       const size = (): Photo => { if (!photo?.width || !photo.height) throw new Error('This photo is no longer in the library'); return photo }
       if (s.type === 'export') exportsOf.set(id, [...(exportsOf.get(id) ?? []), { settings: s.settings, edit: e }])
-      else if (s.type === 'blemish') edits.set(id, addSpots(e, (await api.detectBlemishes(id, { scope: s.scope, sensitivity: s.sensitivity }, signal)).spots, size()))
+      else if (s.type === 'blemish') {
+        const next = addSpots(e, (await api.detectBlemishes(id, { scope: s.scope, sensitivity: s.sensitivity }, signal)).spots, size())
+        edits.set(id, next); heals.set(id, (heals.get(id) ?? 0) + next.heals.length - e.heals.length)
+      }
       else edits.set(id, await applyStep(e, s, photo, { size, preset: (p) => presets.get(p), analyze: () => analyze(id), info: () => api.info(id, signal) }))
     }
 
@@ -148,10 +152,10 @@ export function runRecipe(r: Recipe, idsIn: string[], on: (p: RecipeProgress) =>
         try {
           await useDevelop.getState().flush()
           const now = await loadEdits(list)
-          for (const id of list) if (!unchanged(now[id], before[id])) fail(id, new Error('You edited this photo while the recipe was running, so your version was kept. Apply the recipe again to add it.'))
+          for (const id of list) if (!unchanged(now[id], before[id])) fail(id, new Error('You edited this photo while this was running, so your version was kept. Run it again to add it.'))
         } catch (e) { for (const id of list) fail(id, e); return }
         const put = Object.fromEntries(list.filter((id) => !failed.has(id) && changed(id)).map((id) => [id, edits.get(id)!]))
-        for (const id of await saveEdits(put, r.name, fail)) wrote[id] = put[id]
+        for (const id of await saveEdits(put, r.name, fail)) { wrote[id] = put[id]; if (heals.get(id)) state.healed[id] = heals.get(id)! }
         const ok = list.filter((id) => !failed.has(id))
         if (hasMeta && ok.length) try { await writeMeta(ok) } catch { for (const id of ok) try { await writeMeta([id]) } catch (e) { fail(id, e) } }
         state.done += ok.filter((id) => !failed.has(id) && !exportsOf.has(id)).length

@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ChevronDown, ClipboardPaste, Copy, Plus, RotateCcw, X } from 'lucide-react'
+import { Bandage, ChevronDown, ClipboardPaste, Copy, Plus, RotateCcw, X } from 'lucide-react'
 import { lib, useLib, useLibrary } from '../state/library'
 import { useDevelop } from '../state/develop'
 import type { Photo } from '../types/models'
 import { Button, IconButton, Section, TextField, useMenu } from '../ui/kit'
-import { openBatch, openRecipeFromPhoto } from '../shell/dialogs'
+import { openBatch, openBlemish, openRecipeFromPhoto } from '../shell/dialogs'
 import { useSession } from '../shell/session'
 import { applyPresetTo, copySettings, pasteToSelection, resetEdits, runRecipeJob, useStyles } from '../batch/run'
 import { baseName, fmtDate, lookName, speed, tally, words } from './format'
@@ -54,6 +54,7 @@ export function RightPanel() {
     <Section id="lib.quick" title="Quick develop">
       <div className="quick-r">{recipes.slice(0, 5).map((r) => <button type="button" key={r.id} title={r.description || undefined} onClick={() => void runRecipeJob(r, ids)}>{r.name}</button>)}<button type="button" className="all" onClick={() => openBatch(ids)}>All recipes…</button></div>
       <Button className="drop" onClick={(e) => menu.open(e, presetMenu(presets, (x) => void applyPresetTo(x, ids)))}><span>Apply a preset</span><ChevronDown size={14} /></Button>
+      <Button className="drop" onClick={() => openBlemish(ids)}><span>Remove blemishes…</span><Bandage size={14} /></Button>
       <div className="quick-i">
         <IconButton label={`Copy settings from ${p.fileName}`} onClick={() => void copySettings(p.id)}><Copy size={15} /></IconButton>
         <IconButton label={clip ? `Paste settings${clip.fromName ? ` from ${clip.fromName}` : ''}` : 'Paste settings (nothing copied yet)'} disabled={!clip} onClick={() => void pasteToSelection(ids)}><ClipboardPaste size={15} /></IconButton>

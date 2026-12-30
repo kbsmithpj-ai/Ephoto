@@ -2,10 +2,12 @@
 import { create } from 'zustand'
 import { lib } from '../state/library'
 import type { Photo } from '../types/models'
+import type { BlemishChoice } from '../batch/run'
 import { toast } from '../ui/toast'
 
 export type DialogState =
   | { kind: 'batch'; ids: string[]; /** open straight in the recipe editor */ start?: 'new' | 'fromPhoto' }
+  | { kind: 'blemish'; ids: string[]; /** settings to begin with, else the last ones used */ start?: BlemishChoice }
   | { kind: 'apply'; ids: string[]; /** the photo whose edit it is; left out = the best guess */ from?: string }
   | { kind: 'copy'; id: string }
   | { kind: 'export'; ids: string[] }
@@ -28,6 +30,8 @@ const forPhotos = (verb: string, open: (ids: string[]) => void) => (given?: stri
 
 /** Recipe picker: apply a batch edit recipe to a group of photos. */
 export const openBatch = (ids?: string[]) => openDialog({ kind: 'batch', ids: ids?.length ? ids : lib().targets() })
+/** Find and heal blemishes on every photo in `ids`. */
+export const openBlemish = (ids?: string[], start?: BlemishChoice) => forPhotos('remove blemishes from', (list) => openDialog({ kind: 'blemish', ids: list, start }))(ids)
 /** Recipe editor pre-filled from this photo's edit. */
 export const openRecipeFromPhoto = (id: string) => openDialog({ kind: 'batch', ids: [id], start: 'fromPhoto' })
 /** Give the edit of one photo to many others, fitted to each. */

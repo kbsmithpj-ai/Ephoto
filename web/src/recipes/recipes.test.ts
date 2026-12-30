@@ -149,6 +149,15 @@ describe('runRecipe', () => {
     h.store.edits.a.heals[0].source = { dx: 0.1, dy: 0 }
     expect(await run.undo()).toBe(0); expect(h.store.edits.a).toBeNull()
   })
+  it('counts the healed spots per photo, and leaves photos without any as they were', async () => {
+    const spot = (x: number) => ({ x, y: 0.4, r: 0.003, score: 0.9, minSensitivity: 10, kind: 'skin' })
+    h.api.detectBlemishes = vi.fn(async (id: string) => ({ spots: id === 'a' ? [spot(0.2), spot(0.6)] : id === 'b' ? [spot(0.3)] : [] }))
+    h.store.edits.b = mergeEdit(defaultEdit(), { basic: { contrast: 12 }, heals: [{ id: 'mine', shape: { type: 'spot', x: 0.3, y: 0.4, r: 0.01 } }] as any })
+    const run = runRecipe(recipe([{ type: 'blemish', scope: 'skin', sensitivity: 50 }]), ['a', 'b', 'c'], () => {}), p = await run.promise
+    expect(p).toMatchObject({ done: 3, errors: [], healed: { a: 2 } }); expect(Object.keys(p.healed)).toEqual(['a'])
+    expect(h.store.edits.a.heals).toHaveLength(2); expect(h.store.edits.b.heals).toHaveLength(1); expect(h.store.edits.c).toBeUndefined()
+    expect(await run.undo()).toBe(0); expect(h.store.edits.a).toBeNull(); expect(h.store.edits.b.heals).toHaveLength(1)
+  })
   it('never overwrites a photo edited while it runs', async () => {
     let edited = false
     const analyze = h.api.analyze
