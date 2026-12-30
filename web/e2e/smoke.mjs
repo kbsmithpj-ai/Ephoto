@@ -190,6 +190,16 @@ try {
     await until('recipe', async () => Object.values(await get()).every(mono), 90000); const ms = Date.now() - t; const undo = page.getByRole('button', { name: 'Undo', exact: true }).last(); await undo.waitFor({ timeout: 20000 }); await shot('17-recipe-done'); await undo.click()
     await until('undo', async () => Object.values(await get()).every((e) => !mono(e) && e?.basic.contrast > 0), 30000); return `${all.length} photos in ${ms} ms`
   })
+  await check('removes blemishes from the whole selection, then undo', async () => {
+    const get = () => j('/api/edits/get', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base }, body: JSON.stringify({ ids: all.map((p) => p.id) }) }), heals = async () => Object.values(await get()).flatMap((e) => e?.heals ?? []).length
+    const had = await heals(); await page.keyboard.press('g'); await page.keyboard.press('Control+a'); await page.keyboard.press('q'); const d = page.locator('dialog[open]'); await d.waitFor()
+    await d.getByRole('radio', { name: 'Both' }).click(); await d.getByRole('slider', { name: 'Sensitivity' }).focus(); await page.keyboard.press('End')
+    await until('the sample', async () => /^\d+ spots? found/.test(await d.locator('.bl-n').innerText()), 90000); await sleep(1500); await shot('17b-blemishes'); const n = Number((await d.locator('.bl-n').innerText()).match(/\d+/)[0]); assert(n, 'nothing found at full sensitivity')
+    await d.getByRole('radio', { name: 'Cleaned' }).click(); await sleep(3000); await shot('17c-blemishes-cleaned'); await d.locator('footer .btn-primary').click()
+    await until('heals', async () => (await heals()) > had, 90000); const undo = page.getByRole('button', { name: 'Undo', exact: true }).last(); await undo.waitFor({ timeout: 90000 }); await shot('17d-blemishes-done')
+    if (all.length <= 12) assert((await heals()) - had === n, `${n} promised, ${(await heals()) - had} made`)
+    await undo.click(); await until('undo', async () => (await heals()) === had); return `${n} spots`
+  })
   await check('exports a full-size JPEG as bright as the one from the camera', async () => {
     await j(`/api/photos/${id}/edit`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: base }, body: '{"edit":null}' }); await page.goto(base); await page.waitForSelector('.cell img', { timeout: 30000 })
     await page.keyboard.press('g'); await sleep(500); await page.locator(`[aria-label^="${first.fileName}"]`).first().click(); await page.keyboard.press('Control+Shift+e'); await page.waitForSelector('dialog[open]'); await page.locator('dialog[open]').getByText('Full-size JPEG').first().click().catch(() => {}); await sleep(200); await shot('18-export'); await page.locator('dialog[open] footer .btn-primary').click()

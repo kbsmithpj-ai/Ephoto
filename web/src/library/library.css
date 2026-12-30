@@ -71,7 +71,7 @@
 
 /* details */
 .who { padding: 12px 14px 8px; border-bottom: 1px solid var(--line); } .who b { display: block; font-weight: 600; color: var(--fg-0); margin-bottom: 6px; } .who > div { display: flex; align-items: center; gap: 6px; margin-left: -5px; }
-.btn.drop { width: 100%; justify-content: space-between; background: var(--bg-2); } .btn.drop:hover { background: var(--bg-3); }
+.btn.drop { width: 100%; justify-content: space-between; background: var(--bg-2); } .btn.drop:hover { background: var(--bg-3); } .btn.drop + .btn.drop { margin-top: 4px; }
 .quick-r { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 10px; } .quick-r button { border-radius: var(--r-1); background: var(--bg-2); color: var(--fg-1); font-size: var(--t-sm); min-height: 24px; padding: 2px 8px; text-align: left; } .quick-r .all { background: none; color: var(--fg-0); box-shadow: inset 0 0 0 1px var(--line-strong); } .quick-r button:hover { background: var(--bg-3); color: var(--fg-0); }
 .quick-i { display: flex; gap: 2px; margin: 8px 0 -4px -5px; }
 .facts { margin: 0; display: grid; gap: 5px; font-size: var(--t-sm); } .facts > div { display: grid; grid-template-columns: 92px 1fr; gap: 8px; } .facts dt { color: var(--fg-2); } .facts dd { margin: 0; color: var(--fg-0); font-variant-numeric: tabular-nums; user-select: text; }
@@ -79,11 +79,16 @@
 .tags { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 0; } .tags span { display: inline-flex; align-items: center; gap: 2px; height: 22px; padding: 0 3px 0 8px; border-radius: var(--r-1); background: var(--bg-3); color: var(--fg-0); } .tags .part { background: none; box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--fg-1); } .tags button { display: grid; place-items: center; width: 18px; height: 18px; color: var(--fg-1); } .tags button:hover { color: #fff; }
 @media (max-width: 1280px) { .panel { width: 208px; } .panel.right { width: 256px; } .thumbsize { width: 76px; } .tbar { gap: 7px; } }
 @media (min-width: 2200px) { .panel { width: 270px; } .panel.right { width: 330px; } }
-@container (max-width: 800px) { .tbar .count { display: none; } }
-@container (max-width: 700px) { .tbar .btn .lbl { display: none; } .tbar .thumbsize { width: 56px; } }
+@container (max-width: 1080px) { .tbar .lbl3 { display: none; } }
+@container (max-width: 900px) { .tbar .count { display: none; } }
+@container (max-width: 890px) { .tbar .btn .lbl { display: none; } }
+@container (max-width: 780px) { .tbar .thumbsize { width: 56px; } }
 /* a small window, or everything made bigger */
-@container (max-width: 590px) { .tbar .lbl2 { display: none; } }
-@container (max-width: 540px) { .tbar .thumbsize, .tbar .marks .dots { display: none; } }
+@container (max-width: 770px) { .tbar .lbl2 { display: none; } }
+/* the narrowest bar leaves this one to the side panel, the right-click menu and Q */
+@container (max-width: 600px) { .tbar .blemish { display: none; } }
+@container (max-width: 520px) { .tbar .btn { padding: 0 6px; } .tbar .sp { display: none; } }
+@container (max-width: 650px) { .tbar .thumbsize, .tbar .marks .dots { display: none; } }
 /* if it still doesn't fit, the end of the toolbar is reached by scrolling */
 @media (max-width: 959px) { .tbar { overflow: auto hidden; scrollbar-width: none; } }
 @media (max-width: 520px) { .tbar { gap: 1px; } }

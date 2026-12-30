@@ -1,9 +1,9 @@
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, Columns2, FastForward, Filter, Grid3x3, Image, LayoutGrid, Layers, PanelLeft, PanelRight, SwatchBook } from 'lucide-react'
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, Bandage, Columns2, FastForward, Filter, Grid3x3, Image, LayoutGrid, Layers, PanelLeft, PanelRight, SwatchBook } from 'lucide-react'
 import { useLib, useLibrary } from '../state/library'
 import { useSession } from '../shell/session'
 import { panels, setPref, usePrefs } from '../shell/prefs'
 import { useRoom } from '../shell/panels'
-import { openApply, openBatch } from '../shell/dialogs'
+import { openApply, openBatch, openBlemish } from '../shell/dialogs'
 import { Button, IconButton, Select } from '../ui/kit'
 import { filterCount } from './FilterBar'
 import { Marks } from './marks'
@@ -39,6 +39,7 @@ export function Toolbar() {
     <span className="sp" />
     <span className="count num" aria-live="polite">{sel > 0 ? `${sel.toLocaleString()} of ${total.toLocaleString()} selected` : nPhotos(total)}</span>
     {(sel > 1 || active?.edited) && <Button icon={<Layers size={14} />} title={`Give one photo’s edit to many others, fitted to each  (${mod}⇧S)`} aria-label="Apply edit to others" onClick={() => openApply()}><span className="lbl">Apply edit to others</span></Button>}
+    {sel > 0 && <Button className="blemish" icon={<Bandage size={14} />} title="Remove blemishes from the selected photos  (Q)" aria-label="Remove blemishes" onClick={() => openBlemish()}><span className="lbl3">Remove blemishes</span></Button>}
     <Button variant={sel ? 'primary' : 'default'} disabled={!sel} icon={<SwatchBook size={15} />} title="Apply a batch edit recipe  (Shift+R)" onClick={() => openBatch()}><span className="lbl2">{sel > 1 ? `Apply recipe to ${sel.toLocaleString()}` : 'Apply recipe'}</span></Button>
     {tight && <IconButton label={right ? 'Hide quick develop and details' : 'Show quick develop and details'} active={right} onClick={() => panels.toggle('right')}><PanelRight size={16} /></IconButton>}
   </div>
