@@ -22,6 +22,7 @@ class Import(BaseModel):
     recursive: bool = True
     mode: Literal["add", "copy"] = "add"
     dest: str | None = None
+    folder: str = ""
     keywords: list[str] = []
     copyright: str = ""
 
@@ -32,10 +33,11 @@ def start(s: Svc, body: Import) -> JSONBytes:
         raise UserError("Choose a folder or some photos first.")
     if body.mode == "copy" and not (body.dest or "").strip():
         raise UserError("Choose a folder to copy the photos into.")
+    folder = folder_name(body.folder)
     first = os.path.basename(body.paths[0].rstrip("/\\")) or body.paths[0]
     title = f"Importing {first}" if len(body.paths) == 1 else f"Importing {len(body.paths):,} items"
     keywords = [k.strip() for k in body.keywords if k.strip()]
-    job = s.jobs.start("import", title, 0, lambda j: s.importer.run(j, body.paths, body.recursive, body.mode, body.dest, keywords, body.copyright.strip()))
+    job = s.jobs.start("import", title, 0, lambda j: s.importer.run(j, body.paths, body.recursive, body.mode, body.dest, keywords, body.copyright.strip(), folder))
     return JSONBytes(job.to_dict())
 
 
@@ -47,9 +49,17 @@ def safe_name(name: str) -> str:
     return stem[:150] + ext
 
 
+def folder_name(name: str) -> str:
+    """One folder, named by the person. '' when they gave no name."""
+    safe = safe_name(re.sub(r"[\\/]", "-", name.strip()))
+    if name.strip() and not safe:
+        raise UserError("That can’t be the name of a folder. Use letters or numbers.")
+    return safe
+
+
 @router.post("/upload")
-async def upload(request: Request, s: Svc, name: str, importId: str = "") -> JSONBytes:
-    name = safe_name(name)
+async def upload(request: Request, s: Svc, name: str, importId: str = "", folder: str = "") -> JSONBytes:
+    name, folder = safe_name(name), folder_name(folder)
     if not s.backends.raw.is_supported(name):
         raise UserError(f"{name or 'That file'} isn’t a kind of photo Ephoto can read.", 415)
     tmp = s.home / "Uploads" / f".{new_id()}.ephoto-part"
@@ -64,6 +74,6 @@ async def upload(request: Request, s: Svc, name: str, importId: str = "") -> JSO
             await asyncio.to_thread(f.write, buf)
         if not tmp.stat().st_size:
             raise UserError(f"{name} is empty.")
-        return JSONBytes(await run(request, s.work_pool, s.importer.adopt_upload, tmp, name, re.sub(r"[^\w-]", "", importId)[:64]))
+        return JSONBytes(await run(request, s.work_pool, s.importer.adopt_upload, tmp, name, re.sub(r"[^\w-]", "", importId)[:64], folder))
     finally:
         tmp.unlink(missing_ok=True)

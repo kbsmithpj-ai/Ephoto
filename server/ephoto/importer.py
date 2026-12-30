@@ -235,8 +235,8 @@ class Importer:
         """Of the library photos with this file's content, one whose file is gone or is this very file."""
         return next((p for p in same if p["missing"] or path_key(p["path"]) == path_key(path) or not os.path.exists(p["path"])), None)
 
-    def bring_in(self, path: str, sibling: str | None, dest: Path | None, claimed: set, lock: Any, job: Job) -> tuple[str, Any]:
-        """dest is None to leave the file where it is. Returns ('new', (record, private)) | ('known' | 'moved', changed photos) | ('failed', reason)"""
+    def bring_in(self, path: str, sibling: str | None, dest: Path | None, claimed: set, lock: Any, job: Job, by_day: bool = True) -> tuple[str, Any]:
+        """dest is None to leave the file where it is; by_day sorts the copies into dated folders in it. Returns ('new', (record, private)) | ('known' | 'moved', changed photos) | ('failed', reason)"""
         job.check()
         try:
             path.encode()
@@ -260,7 +260,7 @@ class Importer:
             rec = photo_record(self.backends.raw, path)
             target = path
             if dest:
-                target = verified_copy(path, dated_folder(dest, rec["takenAt"], st.st_mtime), os.path.basename(path), job)
+                target = verified_copy(path, dated_folder(dest, rec["takenAt"], st.st_mtime) if by_day else dest, os.path.basename(path), job)
                 st = os.stat(target)
                 if (known := self._known(target, st)) is not None:
                     return "known", known
@@ -284,11 +284,11 @@ class Importer:
             return "failed", "not a readable photo"
 
     # ---- the job
-    def run(self, job: Job, paths: list[str], recursive: bool, mode: str, dest: str | None, keywords: list[str], copyright: str) -> None:
+    def run(self, job: Job, paths: list[str], recursive: bool, mode: str, dest: str | None, keywords: list[str], copyright: str, folder: str = "") -> None:
         found = scan(paths, recursive, self.backends, job)
         files = found.files
         job.update(total=len(files), message="", force=True)
-        dest_dir = Path(os.path.abspath(os.path.expanduser(dest))) if mode == "copy" else None
+        dest_dir = Path(os.path.abspath(os.path.expanduser(dest))) / folder if mode == "copy" else None
         if dest_dir and files:
             self._check_room(dest_dir, files)
         import_id, claimed, lock = new_id(), set(), threading.Lock()
@@ -317,7 +317,7 @@ class Importer:
         try:
             while True:
                 for nxt in islice(todo, WORKERS * 3 - len(queue)):
-                    queue.append((*nxt, pool.submit(self.bring_in, *nxt, dest_dir, claimed, lock, job)))
+                    queue.append((*nxt, pool.submit(self.bring_in, *nxt, dest_dir, claimed, lock, job, not folder)))
                 if not queue:
                     break
                 path, sib, fut = queue.popleft()
@@ -383,16 +383,18 @@ class Importer:
             raise UserError(f"Not enough room in “{dest}”: these photos need {short / 1e9:.1f} GB and {free / 1e9:.1f} GB is free. Nothing was copied.")
 
     # ---- a file dropped onto the window
-    def adopt_upload(self, tmp: Path, name: str, import_id: str) -> dict:
-        """Files an uploaded photo into Uploads/ and adds it. tmp is moved or removed."""
+    def adopt_upload(self, tmp: Path, name: str, import_id: str, folder: str = "") -> dict:
+        """Files an uploaded photo into Uploads/, or a folder in it, and adds it. tmp is moved or removed."""
         try:
             h = quick_hash(str(tmp), tmp.stat().st_size)
             same = self.catalog.find_hash(h)
             for p in same:
                 if os.path.exists(p["path"]):
                     return p
+            into = tmp.parent / folder
+            into.mkdir(exist_ok=True)
             for n in numbered(name):
-                final = tmp.parent / n
+                final = into / n
                 # a name can belong to a photo whose file is gone for now
                 if not self.catalog.find_path(str(final)) and place_without_overwriting(tmp, final):
                     break
