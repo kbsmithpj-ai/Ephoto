@@ -16,12 +16,18 @@ describe('built-in presets', () => {
   })
   it('only use known fields and looks, and never touch geometry or retouching', () => {
     const base = defaultEdit() as any
-    const check = (a: any, b: any, path: string) => { for (const k of Object.keys(b)) { expect(a, `${path}.${k}`).toHaveProperty(k); if (b[k] && typeof b[k] === 'object') check(a[k], b[k], `${path}.${k}`) } }
+    const check = (a: any, b: any, path: string) => { for (const k of Object.keys(b)) { expect(a, `${path}.${k}`).toHaveProperty(k); if (b[k] && typeof b[k] === 'object' && !Array.isArray(b[k])) check(a[k], b[k], `${path}.${k}`) } }
     const ids = LOOKS.map((l) => l.id)
     for (const p of BUILTIN_PRESETS) {
       check(base, p.edit, p.id)
       if (p.edit.look) expect(ids).toContain(p.edit.look.id)
       for (const k of ['crop', 'heals', 'masks', 'orient', 'transform', 'lens']) expect(p.edit).not.toHaveProperty(k)
+    }
+  })
+  it('curves run left to right and never turn tones around', () => {
+    for (const p of BUILTIN_PRESETS) for (const c of ['rgb', 'r', 'g', 'b'] as const) {
+      const pts = (p.edit.curve?.[c] ?? []) as [number, number][]
+      pts.forEach(([x, y], i) => { for (const v of [x, y]) { expect(v).toBeGreaterThanOrEqual(0); expect(v).toBeLessThanOrEqual(1) } if (i) { expect(x, p.id).toBeGreaterThan(pts[i - 1][0]); expect(y, p.id).toBeGreaterThanOrEqual(pts[i - 1][1]) } })
     }
   })
   it('100 % gives exactly the preset values', () => {
