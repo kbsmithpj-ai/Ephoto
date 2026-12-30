@@ -8,6 +8,7 @@ import { normalizeEdit, uid } from '../types/edits'
 import type { ExportSettings, Photo } from '../types/models'
 import { DEFAULT_EXPORT } from '../types/models'
 import { toast } from '../ui/toast'
+import { goesToDrive } from './SaveTo'
 import { putJob, showFolder, type Failure } from './session'
 
 export const BUILTIN_EXPORTS: { name: string; note: string; settings: ExportSettings }[] = [
@@ -42,7 +43,7 @@ export async function runExport(ids: string[], settings: ExportSettings) {
   putJob({ id, title: stopped ? 'Export stopped' : `Export of ${nPhotos(ids.length)}`, done: written + skipped + errors.length, state: stopped ? 'cancelled' : errors.length && !written && !skipped ? 'error' : 'done', message: parts, errors, cancel: undefined, action: show })
   if (stopped) toast.show('Export stopped', parts, show)
   else if (errors.length && !written) toast.error('Nothing was exported', `${errors[0].name}: ${errors[0].message}`)
-  else toast.success(parts, errors.length ? `${errors[0].name}: ${errors[0].message}` : undefined, show)
+  else toast.success(parts, errors.length ? `${errors[0].name}: ${errors[0].message}` : goesToDrive(settings.dest) ? 'The Google Drive app uploads them in the background.' : undefined, show)
 }
 
 /** what the file will be called; mirrors the server's naming tokens for the preview line */

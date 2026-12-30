@@ -11,7 +11,7 @@ import orjson
 from fastapi import APIRouter, Body
 from starlette.responses import StreamingResponse
 
-from .. import __version__, fsbrowse
+from .. import __version__, drive, fsbrowse
 from ..jobs import UserError
 from .common import OK, JSONBytes, Svc
 
@@ -62,6 +62,16 @@ def clear_cache(s: Svc) -> dict:
 @router.get("/fs")
 def fs(s: Svc, path: str = "") -> JSONBytes:
     return JSONBytes(fsbrowse.listing(path, s.backends))
+
+
+@router.get("/drive")
+def drive_accounts() -> JSONBytes:
+    return JSONBytes(drive.accounts())
+
+
+@router.post("/drive")
+def drive_folder(path: str = Body(embed=True)) -> dict:
+    return {"path": drive.open_folder(path)}
 
 
 @router.post("/reveal")
