@@ -31,7 +31,7 @@ def run(s, *paths, mode="add", dest=None, recursive=True, **kw):
 
     def go(job):
         try:
-            s.importer.run(job, [str(p) for p in paths], recursive, mode, str(dest) if dest else None, kw.get("keywords", []), kw.get("copyright", ""))
+            s.importer.run(job, [str(p) for p in paths], recursive, mode, str(dest) if dest else None, kw.get("keywords", []), kw.get("copyright", ""), kw.get("folder", ""))
         finally:
             done.set()
     job = s.jobs.start("import", "t", 0, go)
@@ -293,3 +293,10 @@ def test_neighbours_are_found_in_a_catalog_from_another_kind_of_computer(s, tmp_
     c.relink(found["a.RAF"]["id"], str(new / "2024/a.RAF"))
     relink_siblings(c, old["a.RAF"], str(new / "2024/a.RAF"))
     assert {p["path"] for p in c.photos()} == {p["path"] for p in found.values()} and not any(p["missing"] for p in c.photos())
+
+
+def test_copies_go_into_the_folder_the_person_named(s, tmp_path):
+    for i in range(2):
+        make_photo(tmp_path / "card" / f"{i}.RAF", 60 + i)
+    run(s, tmp_path / "card", mode="copy", dest=tmp_path / "dest", folder="Summer in Italy")
+    assert sorted(tree(tmp_path / "dest")) == ["Summer in Italy/0.RAF", "Summer in Italy/1.RAF"]

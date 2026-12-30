@@ -64,9 +64,9 @@ export const api = {
 
   // ---- import
   fs: (path = '') => get<FsListing>('/fs?path=' + encodeURIComponent(path)),
-  /** mode 'add' references files in place; 'copy' copies into dest/{YYYY}/{YYYY-MM-DD} */
-  importPaths: (b: { paths: string[]; recursive: boolean; mode: 'add' | 'copy'; dest?: string; keywords?: string[]; copyright?: string }) => post<Job>('/import', b),
-  upload: (file: File, importId: string) => json<Photo>(`/upload?name=${encodeURIComponent(file.name)}&importId=${importId}`, { method: 'POST', body: file }),
+  /** mode 'add' references files in place; 'copy' copies into dest/{folder}, or dest/{YYYY}/{YYYY-MM-DD} without one */
+  importPaths: (b: { paths: string[]; recursive: boolean; mode: 'add' | 'copy'; dest?: string; folder?: string; keywords?: string[]; copyright?: string }) => post<Job>('/import', b),
+  upload: (file: File, importId: string, folder = '') => json<Photo>(`/upload?name=${encodeURIComponent(file.name)}&importId=${importId}&folder=${encodeURIComponent(folder)}`, { method: 'POST', body: file }),
 
   // ---- edits
   /** null = never edited */

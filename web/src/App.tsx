@@ -5,6 +5,7 @@ import { CopyDialog } from './batch/CopyDialog'
 import { loadStyles } from './batch/run'
 import LibraryView from './library/LibraryView'
 import { closeDialog, useDialogs, type DialogState } from './shell/dialogs'
+import { DropDialog } from './shell/DropDialog'
 import { DropToImport } from './shell/DropToImport'
 import { ExportDialog } from './shell/ExportDialog'
 import { ImportDialog } from './shell/ImportDialog'
@@ -25,7 +26,7 @@ const loadDevelop = () => import('./develop/DevelopView')
 const DevelopView = lazy(loadDevelop)
 
 const DIALOGS: { [K in DialogState['kind']]: ComponentType<Omit<Extract<DialogState, { kind: K }>, 'kind'> & { onClose(): void }> } = {
-  batch: BatchDialog, apply: ApplyDialog, copy: CopyDialog, export: ExportDialog, import: ImportDialog, remove: RemoveDialog, locate: LocateDialog, settings: SettingsDialog, shortcuts: ShortcutsDialog,
+  batch: BatchDialog, apply: ApplyDialog, copy: CopyDialog, export: ExportDialog, import: ImportDialog, drop: DropDialog, remove: RemoveDialog, locate: LocateDialog, settings: SettingsDialog, shortcuts: ShortcutsDialog,
 }
 function Dialogs() {
   const d = useDialogs((s) => s.open)

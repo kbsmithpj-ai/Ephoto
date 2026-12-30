@@ -10,6 +10,7 @@ export type DialogState =
   | { kind: 'copy'; id: string }
   | { kind: 'export'; ids: string[] }
   | { kind: 'import' }
+  | { kind: 'drop'; files: File[] }
   | { kind: 'shortcuts' }
   | { kind: 'settings' }
   | { kind: 'remove'; ids: string[] }
@@ -35,6 +36,8 @@ export const openApply = (ids?: string[], from?: string) => forPhotos('apply an 
 export const openCopySettings = (id: string) => openDialog({ kind: 'copy', id })
 export const openExport = forPhotos('export', (ids) => openDialog({ kind: 'export', ids }))
 export const openImport = () => openDialog({ kind: 'import' })
+/** Photos dropped on the window: ask which folder they go into. More of them dropped meanwhile join in. */
+export const openDrop = (files: File[]) => { const d = useDialogs.getState().open; openDialog({ kind: 'drop', files: d?.kind === 'drop' ? [...d.files, ...files] : files }) }
 export const openShortcuts = () => openDialog({ kind: 'shortcuts' })
 export const openSettings = () => openDialog({ kind: 'settings' })
 /** Point a moved or renamed original at its new place. */
