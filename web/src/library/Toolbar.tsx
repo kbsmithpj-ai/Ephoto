@@ -38,7 +38,7 @@ export function Toolbar() {
     <span className="sp" />
     <span className="count num" aria-live="polite">{sel > 0 ? `${sel.toLocaleString()} of ${total.toLocaleString()} selected` : nPhotos(total)}</span>
     {sel > 1 && <Button icon={<Copy size={14} />} title="Sync settings: copy the highlighted photo’s settings to the others" aria-label="Sync settings" onClick={() => openSync()}><span className="lbl">Sync settings</span></Button>}
-    {sel > 0 && <Button icon={<Bandage size={14} />} title="Remove blemishes from the selected photos  (Q)" aria-label="Remove blemishes" onClick={() => openBlemish()}><span className="lbl3">Remove blemishes</span></Button>}
+    {sel > 0 && <Button className="blemish" icon={<Bandage size={14} />} title="Remove blemishes from the selected photos  (Q)" aria-label="Remove blemishes" onClick={() => openBlemish()}><span className="lbl3">Remove blemishes</span></Button>}
     <Button variant={sel ? 'primary' : 'default'} disabled={!sel} icon={<SwatchBook size={15} />} title="Apply a batch edit recipe  (Shift+R)" onClick={() => openBatch()}><span className="lbl2">{sel > 1 ? `Apply recipe to ${sel.toLocaleString()}` : 'Apply recipe'}</span></Button>
     {tight && <IconButton label={right ? 'Hide quick develop and details' : 'Show quick develop and details'} active={right} onClick={() => panels.toggle('right')}><PanelRight size={16} /></IconButton>}
   </div>

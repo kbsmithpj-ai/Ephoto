@@ -80,11 +80,15 @@
 @media (max-width: 1280px) { .panel { width: 208px; } .panel.right { width: 256px; } .thumbsize { width: 76px; } .tbar { gap: 7px; } }
 @media (min-width: 2200px) { .panel { width: 270px; } .panel.right { width: 330px; } }
 @container (max-width: 1080px) { .tbar .lbl3 { display: none; } }
-@container (max-width: 800px) { .tbar .count { display: none; } }
-@container (max-width: 700px) { .tbar .btn .lbl { display: none; } .tbar .thumbsize { width: 56px; } }
+@container (max-width: 900px) { .tbar .count { display: none; } }
+@container (max-width: 890px) { .tbar .btn .lbl { display: none; } }
+@container (max-width: 780px) { .tbar .thumbsize { width: 56px; } }
 /* a small window, or everything made bigger */
-@container (max-width: 590px) { .tbar .lbl2 { display: none; } }
-@container (max-width: 540px) { .tbar .thumbsize, .tbar .marks .dots { display: none; } }
+@container (max-width: 770px) { .tbar .lbl2 { display: none; } }
+/* the narrowest bar leaves this one to the side panel, the right-click menu and Q */
+@container (max-width: 600px) { .tbar .blemish { display: none; } }
+@container (max-width: 520px) { .tbar .btn { padding: 0 6px; } .tbar .sp { display: none; } }
+@container (max-width: 650px) { .tbar .thumbsize, .tbar .marks .dots { display: none; } }
 /* if it still doesn't fit, the end of the toolbar is reached by scrolling */
 @media (max-width: 959px) { .tbar { overflow: auto hidden; scrollbar-width: none; } }
 @media (max-width: 520px) { .tbar { gap: 1px; } }
