@@ -6,8 +6,7 @@ on:
     paths: ['server/**', 'requirements.txt', 'web/e2e/**', '.github/workflows/browsers.yml']
 permissions:
   contents: read
-# per branch: a push to one must not stop the checks of another
-concurrency: { group: 'browsers-${{ github.ref }}', cancel-in-progress: true }
+concurrency: { group: "browsers-${{ github.ref }}", cancel-in-progress: true }
 jobs:
   e2e:
     strategy:
