@@ -16,7 +16,7 @@ const onCard = (l: FsListing) => l.places.some((p) => p.kind === 'camera' && isI
 export function ImportDialog({ onClose }: { onClose(): void }) {
   const settings = useSession((s) => s.settings), { recipes, presets } = useStyles()
   const [l, setL] = useState<FsListing | null>(null), [picked, setPicked] = useState<Set<string>>(new Set())
-  const [mode, setMode] = useState<'add' | 'copy' | null>(null), [dest, setDest] = useState(settings.importDest ?? ''), [choosing, setChoosing] = useState(false)
+  const [mode, setMode] = useState<'add' | 'copy' | null>(null), [dest, setDest] = useState(settings.importDest ?? ''), [folder, setFolder] = useState(''), [choosing, setChoosing] = useState(false)
   const [recursive, setRecursive] = useState(true), [keywords, setKeywords] = useState(''), [copyright, setCopyright] = useState(settings.defaultCopyright ?? ''), [then, setThen] = useState(''), [busy, setBusy] = useState(false)
   const m = mode ?? (l && onCard(l) ? 'copy' : 'add'), to = dest || defaultDest(l)
   const sub = l ? photosInside(l) : 0
@@ -25,7 +25,7 @@ export function ImportDialog({ onClose }: { onClose(): void }) {
     if (!l) return
     setBusy(true)
     try {
-      await startImport({ paths: picked.size ? [...picked] : [l.path], recursive, mode: m, dest: m === 'copy' ? to : undefined, keywords: words(keywords), copyright: copyright.trim() || undefined, then })
+      await startImport({ paths: picked.size ? [...picked] : [l.path], recursive, mode: m, dest: m === 'copy' ? to : undefined, folder: m === 'copy' ? folder.trim() : undefined, keywords: words(keywords), copyright: copyright.trim() || undefined, then })
       if (m === 'copy' && dest && dest !== settings.importDest) void saveSettings({ importDest: dest })
       onClose()
     } catch (e) { toast.error('The import didn’t start', e); setBusy(false) }
@@ -38,8 +38,10 @@ export function ImportDialog({ onClose }: { onClose(): void }) {
       <FolderBrowser initial={l?.path} onListing={setL} picked={picked} onPicked={setPicked} />
       <div className="imp-opt">
         <Segmented label="What to do with the files" value={m} onChange={(v) => setMode(v)} options={{ add: 'Add in place', copy: 'Copy' }} />
-        {m === 'add' ? <p className="hint0">The files stay where they are. Best for photos already on this computer.</p>
-          : <><p className="hint0">Copies are checked against the originals and sorted into a folder for each day.</p><FolderRow path={to} onChange={() => setChoosing(true)}><bdi>{to || 'No folder chosen'}</bdi></FolderRow></>}
+        {m === 'add' ? <p className="hint0">The files stay where they are. Best for photos already on this computer. To put them in a new folder, choose Copy.</p>
+          : <><p className="hint0">Copies are checked against the originals.</p><FolderRow path={to} onChange={() => setChoosing(true)}><bdi>{to || 'No folder chosen'}</bdi></FolderRow>
+            <TextField label="New folder in there" placeholder="For example: Summer in Italy" value={folder} onChange={setFolder} />
+            <p className="hint0">{folder.trim() ? 'All the copies go into this folder. It is created if it isn’t there yet.' : 'Without a name, the copies are sorted into a folder for each day.'}</p></>}
         <Checkbox label="Include folders inside" checked={recursive} onChange={setRecursive} disabled={picked.size > 0} />
         <TextField label="Add keywords" placeholder="Separate with commas" value={keywords} onChange={setKeywords} />
         <TextField label="Copyright" value={copyright} onChange={setCopyright} />

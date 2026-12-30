@@ -3,6 +3,7 @@ import { ImageDown } from 'lucide-react'
 import { isFileDrag } from '../library/dnd'
 import { listen } from '../ui/kit'
 import { toast } from '../ui/toast'
+import { openDrop, useDialogs } from './dialogs'
 import { filesFromDrop, uploadFiles } from './importRun'
 
 /** Drop photos or folders from the desktop anywhere on the window. */
@@ -19,7 +20,9 @@ export function DropToImport() {
         if (!isFileDrag(e)) return
         e.preventDefault(); depth = 0; setOver(false)
         const files = await filesFromDrop(e.dataTransfer)
-        if (files.length) await uploadFiles(files); else toast.show('No photos in what you dropped')
+        if (!files.length) return void toast.show('No photos in what you dropped')
+        const open = useDialogs.getState().open?.kind
+        if (!open || open === 'import' || open === 'drop') openDrop(files); else await uploadFiles(files) // another dialog may hold unsaved work
       },
     })
   }, [])

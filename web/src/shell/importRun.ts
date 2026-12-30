@@ -7,10 +7,10 @@ import { uid } from '../types/edits'
 import { EMPTY_FILTER, type Photo } from '../types/models'
 import { listen } from '../ui/kit'
 import { toast } from '../ui/toast'
-import { closeDialog, useDialogs } from './dialogs'
+import { useDialogs } from './dialogs'
 import { putJob, useSession, whenJobEnds, type Failure } from './session'
 
-export interface ImportOptions { paths: string[]; recursive: boolean; mode: 'add' | 'copy'; dest?: string; keywords?: string[]; copyright?: string; /** 'recipe:<id>' | 'preset:<id>' | '' */ then?: string }
+export interface ImportOptions { paths: string[]; recursive: boolean; mode: 'add' | 'copy'; dest?: string; /** a new or existing folder inside dest, instead of one for each day */ folder?: string; keywords?: string[]; copyright?: string; /** 'recipe:<id>' | 'preset:<id>' | '' */ then?: string }
 
 const said = (e: Failure) => (e.message.includes(e.name) ? e.message : `${e.name}: ${e.message}`)
 
@@ -48,10 +48,9 @@ export async function startImport(o: ImportOptions): Promise<void> {
   })()
 }
 
-/** files dropped from the desktop: they are copied into Ephoto's Uploads folder, since a browser can't reveal where they came from */
-export async function uploadFiles(dropped: File[]) {
+/** files dropped from the desktop: they are copied into Ephoto's Uploads folder, or a folder in it, since a browser can't reveal where they came from */
+export async function uploadFiles(dropped: File[], folder = '') {
   const { files, paired } = withoutPairs(dropped)
-  if (useDialogs.getState().open?.kind === 'import') closeDialog() // dropping them was the answer to it
   // someone who has gone on working while the files copy is not pulled away from it
   let busy = false
   const stopWatching = listen(window, { pointerdown() { busy = true }, keydown(e) { if (!['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) busy = true } }, { capture: true })
@@ -62,7 +61,7 @@ export async function uploadFiles(dropped: File[]) {
   const worker = async () => {
     while (!stop && i < files.length) {
       const f = files[i++]
-      try { const p = await api.upload(f, importId); got.set(p.id, p); lib().upsert([p]) } catch (e) { errors.push({ name: f.name, message: (e as Error).message }) }
+      try { const p = await api.upload(f, importId, folder); got.set(p.id, p); lib().upsert([p]) } catch (e) { errors.push({ name: f.name, message: (e as Error).message }) }
       putJob({ id, done: ++done, message: f.name, errors: [...errors] })
     }
   }
@@ -92,6 +91,11 @@ export function withoutPairs(files: File[]): { files: File[]; paired: number } {
   const key = (f: File) => `${folderOf.get(f) ?? ''}/${f.name.replace(/\.[^.]+$/, '').toLowerCase()}`
   const raws = new Set(files.filter((f) => RAW.test(f.name)).map(key)), keep = files.filter((f) => !(CAMERA_JPEG.test(f.name) && raws.has(key(f))))
   return { files: keep, paired: files.length - keep.length }
+}
+/** the name of the dropped folder, when everything came in one */
+export function droppedFolder(files: File[]): string {
+  const tops = new Set(files.map((f) => folderOf.get(f)?.split('/')[1] ?? ''))
+  return tops.size === 1 ? [...tops][0] : ''
 }
 /** files + everything inside dropped folders */
 export async function filesFromDrop(dt: DataTransfer): Promise<File[]> {

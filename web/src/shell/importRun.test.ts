@@ -8,7 +8,7 @@ vi.mock('./session', () => ({ putJob: vi.fn(), whenJobEnds: (id: string) => new 
 vi.mock('../ui/toast', () => ({ toast: { show: (t: string) => h.said.push(t), error() {}, success: (t: string) => h.said.push(t) } }))
 import { EMPTY_FILTER } from '../types/models'
 import { useLibrary } from '../state/library'
-import { filesFromDrop, startImport, uploadFiles, withoutPairs } from './importRun'
+import { droppedFolder, filesFromDrop, startImport, uploadFiles, withoutPairs } from './importRun'
 
 beforeEach(() => useLibrary.setState({ photos: new Map() }))
 test('two imports at once keep to their own photos', async () => {
@@ -28,6 +28,7 @@ test('one file that can’t be read does not hide the rest of a dropped folder',
   const folder = { name: 'day', isFile: false, isDirectory: true, fullPath: '/day', createReader: () => ({ readEntries: (yes: (e: unknown[]) => void) => yes(batches.shift()!) }) }
   const files = await filesFromDrop({ items: [{ webkitGetAsEntry: () => folder }], files: [] } as unknown as DataTransfer)
   expect(files.map((f) => f.name)).toEqual(['2.RAF', '3.RAF'])
+  expect(droppedFolder(files)).toBe('day'); expect(droppedFolder([...files, new File([], '4.RAF')])).toBe('')
 })
 test('a dropped file whose entry can’t be opened is still read', async () => {
   const entry = { name: '1.RAF', fullPath: '/1.RAF', isFile: true, file: (_: unknown, no: (e: Error) => void) => no(new Error('no path')) }

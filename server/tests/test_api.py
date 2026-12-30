@@ -206,6 +206,11 @@ def test_upload(c, tmp_path):
     assert c.post("/api/upload?name=a.RAF&importId=i", content=b"junk").status_code == 415
     assert c.post("/api/upload?name=a.RAF&importId=i", content=b"").status_code == 400
     assert sorted(os.listdir(p["folder"])) == ["DSCF1-1.RAF", "DSCF1.RAF"]
+    for i, (asked, made) in enumerate({"Summer in Italy": "Summer in Italy", "../../Rome": "-..-Rome", "a/b": "a-b"}.items()):
+        photo = open(make_photo(tmp_path / f"f{i}.RAF", 20 + i), "rb").read()
+        q = c.post("/api/upload", params={"name": "DSCF1.RAF", "importId": "imp2", "folder": asked}, content=photo).json()
+        assert q["folder"] == os.path.join(p["folder"], made) and os.path.isfile(q["path"]) and q["fileName"] == "DSCF1.RAF"
+    assert c.post("/api/upload?name=a.RAF&folder=..", content=data).status_code == 400
 
 
 def test_fs(c, tmp_path, monkeypatch):
