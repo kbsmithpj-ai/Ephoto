@@ -35,6 +35,7 @@ You don't need to install Python yourself on any of them.
 | Use a one-click style | **Presets** and **Looks** on the left. Hover to preview, click to apply |
 | Remove a blemish | Press `Q` and click it. Drag to brush over a scratch or stray hair |
 | Remove all blemishes | `Q` → **Find skin blemishes** or **Sensor dust** → check the circles → **Erase** |
+| Remove blemishes from a whole group | Select the photos and press `Q` in the library, or choose **Remove blemishes**. Check the sample, set the sensitivity, then **Remove**. One Undo puts them all back |
 | Remove a larger object | `Q` → **Erase object** → brush over it |
 | Edit only part of a photo | **Mask**: subject, sky, skin, object, brush, gradient, brightness or color |
 | Edit a whole group at once | Select the photos and press `Shift+R` → choose a recipe → **Apply**. Undo puts them back, except photos you have edited since |

@@ -1,7 +1,7 @@
 import { MAC, type MenuItem } from '../ui/kit'
 import { lib, useLibrary } from '../state/library'
 import { useDevelop } from '../state/develop'
-import { openBatch, openCopySettings, openExport, openLocate, openRecipeFromPhoto, openRemove, openSync } from '../shell/dialogs'
+import { openBatch, openBlemish, openCopySettings, openExport, openLocate, openRecipeFromPhoto, openRemove, openSync } from '../shell/dialogs'
 import { applyPresetTo, copySettings, nPhotos, pasteToSelection, resetEdits, runRecipeJob, useStyles } from '../batch/run'
 import type { Preset } from '../types/models'
 import { PRESET_GROUPS } from '../presets'
@@ -30,6 +30,7 @@ export function photoMenu(id: string): MenuItem[] {
     many ? { label: `Compare ${ids.length} photos`, keys: 'C', onSelect: () => s.setView('compare') } : { label: 'View larger', keys: 'E', onSelect: () => { s.select(id); s.setView('loupe') } },
     'sep',
     { label: many ? `Apply recipe to ${ids.length}…` : 'Apply recipe…', keys: '⇧R', onSelect: () => openBatch(ids) },
+    { label: many ? `Remove blemishes from ${ids.length}…` : 'Remove blemishes…', keys: 'Q', onSelect: () => openBlemish(ids) },
     { label: 'Recipes', disabled: !recipes.length, children: recipes.slice(0, 14).map((r) => ({ label: r.name, onSelect: () => void runRecipeJob(r, ids) })) },
     { label: 'Presets', children: presetMenu(presets, (p) => void applyPresetTo(p, ids)) },
     { label: 'Copy settings', keys: `${mod}C`, onSelect: () => void copySettings(id) },

@@ -6,7 +6,7 @@ import { toggleZoom } from '../library/ZoomPane'
 import * as act from '../library/actions'
 import { LABELS } from '../library/marks'
 import { lib, useLibrary } from '../state/library'
-import { openBatch, openCopySettings, openExport, openImport, openRemove, openSettings, openShortcuts, openSync } from './dialogs'
+import { openBatch, openBlemish, openCopySettings, openExport, openImport, openRemove, openSettings, openShortcuts, openSync } from './dialogs'
 import { goCompare, goDevelop, goGrid, goLoupe } from './nav'
 import { panels, setPref, usePrefs } from './prefs'
 import { undoLast } from './session'
@@ -54,6 +54,7 @@ function handle(e: KeyboardEvent): void | false {
   }
   switch (k) {
     case 'c': return goCompare()
+    case 'q': return openBlemish(one)
     case 'p': return act.flag('pick', one, false)
     case 'x': return act.flag('reject', one, false)
     case 'u': return act.flag(null, one)

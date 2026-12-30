@@ -38,14 +38,20 @@ export async function runRecipeJob(recipe: Recipe, ids: string[], title = recipe
     const run = runRecipe(recipe, ids, (p) => putJob({ id, done: p.done, total: p.total, message: p.current, errors: named(p) }))
     putJob({ id, kind: 'recipe', title, total: ids.length, cancel: () => { cancelled = true; run.cancel() } })
     const r = await run.promise
-    const undoOnce = pushUndo(title, () => run.undo())
     const ok = Math.max(0, r.done - r.errors.length)
+    const counts = Object.values(r.healed), spots = counts.reduce((a, b) => a + b, 0), onlySpots = recipe.steps.every((s) => s.type === 'blemish')
+    const removed = `${spots.toLocaleString()} ${spots === 1 ? 'spot' : 'spots'} removed from ${nPhotos(counts.length)}`, clean = ok - counts.length
+    const nothing = onlySpots && !spots
+    const undoOnce = nothing ? undefined : pushUndo(title, () => run.undo())
     const out = r.outputs.at(-1)
     putJob({ id, state: cancelled ? 'cancelled' : r.errors.length && !ok ? 'error' : 'done', done: r.done, total: r.total, cancel: undefined,
-      message: cancelled ? `Stopped after ${nPhotos(r.done)}` : r.errors.length ? `${ok} done, ${r.errors.length} failed` : `Applied to ${nPhotos(ok)}`,
+      message: cancelled ? `Stopped after ${nPhotos(r.done)}` : r.errors.length ? `${ok} done, ${r.errors.length} failed` : nothing ? 'Nothing found' : onlySpots ? removed : `Applied to ${nPhotos(ok)}`,
       errors: named(r), action: out ? { label: 'Show in folder', run: () => showFolder(out) } : undefined })
-    if (ok || cancelled) toast.success(cancelled ? `Stopped. ${title} is on ${nPhotos(ok)}` : `${title} applied to ${nPhotos(ok)}`,
-      r.errors.length ? `${nPhotos(r.errors.length)} couldn’t be edited. Open the activity list to see which.` : undefined, { label: 'Undo', run: undoOnce })
+    const failures = r.errors.length ? `${nPhotos(r.errors.length)} couldn’t be edited. Open the activity list to see which.` : ''
+    if (nothing && ok && !cancelled) toast.show(`Nothing to remove in ${nPhotos(ok)}`, failures || 'Try a higher sensitivity to catch fainter spots.')
+    else if (onlySpots && ok && !cancelled) toast.success(removed, [clean > 0 && `Nothing found in ${clean === 1 ? 'the other one' : `the other ${clean.toLocaleString()}`}.`, failures].filter(Boolean).join(' ') || undefined, undoOnce && { label: 'Undo', run: undoOnce })
+    else if (ok || cancelled) toast.success(cancelled ? `Stopped. ${title} is on ${nPhotos(ok)}` : `${title} applied to ${nPhotos(ok)}`,
+      [spots > 0 && `${removed}.`, failures].filter(Boolean).join(' ') || undefined, undoOnce && { label: 'Undo', run: undoOnce })
     else toast.error(`${title} wasn’t applied`, r.errors[0]?.message ?? 'No photo was changed.')
     return r
   } catch (e) {
@@ -54,6 +60,11 @@ export async function runRecipeJob(recipe: Recipe, ids: string[], title = recipe
     return null
   }
 }
+
+export type BlemishChoice = Pick<Extract<RecipeStep, { type: 'blemish' }>, 'scope' | 'sensitivity'>
+/** find and heal blemishes on many photos, through the recipe runner so it gets progress + undo */
+export const removeBlemishes = (ids: string[], choice: BlemishChoice) =>
+  runRecipeJob({ id: 'blemishes', name: 'Remove blemishes', description: '', builtin: false, base: 'onTop', steps: [{ type: 'blemish', ...choice }] }, ids)
 
 /** one preset on many photos, through the recipe runner so it gets progress + undo */
 export const applyPresetTo = (p: Preset, ids: string[], amount = 100) =>

@@ -1,5 +1,8 @@
 import { useEffect } from 'react'
 import { Bandage, Eraser, RefreshCw, ScanSearch, Stamp, Trash2, X } from 'lucide-react'
+import { nPhotos } from '../../batch/run'
+import { openBlemish } from '../../shell/dialogs'
+import { useLibrary } from '../../state/library'
 import { useDevelop } from '../../state/develop'
 import { Button, Progress, Segmented, Slider, Toggle } from '../../ui/kit'
 import { dev, ui } from '../actions'
@@ -55,6 +58,7 @@ function Finder() {
   const b = useUi((s) => s.blemish)
   const shown = b.spots?.some((s) => passes(s, b.sensitivity)), n = chosen().length
   useEffect(() => { if (b.region && !b.drawing && !b.spots && !b.busy && !b.error) void findBlemishes() }, [b.region])
+  const group = useLibrary((s) => s.targets().length)
   const SCOPE = { skin: 'skin blemishes', dust: 'dust spots', all: 'spots' }[b.scope]
   return (
     <div className="dv-finder">
@@ -66,6 +70,7 @@ function Finder() {
           <p className="dv-hint">{b.spots.length === 0 ? `No ${SCOPE} found${b.region ? ' in this area' : ''}. Click anything you still want gone.` : !shown ? 'Raise the sensitivity to see fainter spots.' : 'Click a circle to skip it. Move the slider to find more or fewer.'}</p>
           {b.spots.length > 0 && <Button variant="primary" disabled={!n} onClick={eraseFound}>{n ? `Erase ${n} ${n === 1 ? 'spot' : 'spots'}` : 'Erase spots'}</Button>}
         </> : <Button variant="primary" icon={<ScanSearch size={15} />} onClick={() => void findBlemishes()}>Find {SCOPE}</Button>}
+      {group > 1 && !b.busy && <Button size="sm" onClick={() => openBlemish(undefined, { scope: b.scope, sensitivity: b.sensitivity })}>Do this on {nPhotos(group)}…</Button>}
       {b.error && <p className="dv-error">{b.error}</p>}
       <div className="dv-row">
         <Button size="sm" variant="ghost" className={b.drawing ? 'on' : ''} aria-pressed={b.drawing} onClick={() => ui().patch('blemish', { drawing: !b.drawing })}>{b.drawing ? 'Drag a box on the photo' : b.region ? 'Draw a new area' : 'Search only an area'}</Button>
