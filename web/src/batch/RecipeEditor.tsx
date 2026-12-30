@@ -3,11 +3,12 @@ import { ArrowDown, ArrowUp, GripVertical, Plus, X } from 'lucide-react'
 import { ExportForm } from '../shell/ExportForm'
 import { FolderBrowser } from '../shell/FolderBrowser'
 import { BUILTIN_EXPORTS } from '../shell/exportRun'
+import { SaveTo } from '../shell/SaveTo'
 import { useLibrary } from '../state/library'
 import { LabelDots } from '../library/marks'
 import { defaultEdit, same, SECTIONS, type EditParams, type SectionKey } from '../types/edits'
 import type { ExportSettings, FsListing, RecipeStep } from '../types/models'
-import { Button, Checkbox, Field, FolderRow, IconButton, percent, Segmented, Select, Slider, TextField } from '../ui/kit'
+import { Button, Checkbox, Field, IconButton, percent, Segmented, Select, Slider, TextField } from '../ui/kit'
 import { toast } from '../ui/toast'
 import type { Draft } from './BatchDialog'
 import { PresetOptions } from './PresetOptions'
@@ -48,9 +49,8 @@ const ASPECTS = [{ value: '1.5', label: '3:2' }, { value: '1.3333', label: '4:3'
 function ExportStep({ s, set }: { s: Step<'export'>; set(x: RecipeStep): void }) {
   const [browse, setBrowse] = useState(false), [l, setL] = useState<FsListing | null>(null), x = s.settings
   const put = (p: Partial<ExportSettings>) => set({ ...s, settings: { ...x, ...p } })
-  return <><Field label="Save to" grow><Segmented label="Save to" value={x.dest || browse ? 'folder' : 'beside'} onChange={(v) => { setBrowse(v === 'folder'); if (v === 'beside') put({ dest: '' }) }} options={{ beside: 'Exports folder beside each original', folder: 'One folder' }} />
-    {x.dest && !browse && <FolderRow path={x.dest} onChange={() => setBrowse(true)} />}
-    {browse && <div className="inline-fb"><FolderBrowser compact initial={x.dest || undefined} onListing={setL} /><Button size="sm" disabled={!l} onClick={() => { put({ dest: l!.path }); setBrowse(false) }}>Use this folder</Button></div>}</Field>
+  return <><SaveTo dest={x.dest} beside="Exports folder beside each original" browsing={browse} onDest={(dest) => { setBrowse(false); put({ dest }) }} onBrowse={() => setBrowse(true)}>
+    {browse && <div className="inline-fb"><FolderBrowser compact initial={x.dest || undefined} onListing={setL} /><Button size="sm" disabled={!l} onClick={() => { put({ dest: l!.path }); setBrowse(false) }}>Use this folder</Button></div>}</SaveTo>
     <ExportForm s={x} set={put} /></>
 }
 

@@ -3,12 +3,13 @@ import { Trash2 } from 'lucide-react'
 import { useLibrary } from '../state/library'
 import { uid } from '../types/edits'
 import type { ExportSettings } from '../types/models'
-import { Button, Dialog, Field, FolderRow, IconButton, NameForm, Segmented } from '../ui/kit'
+import { Button, Dialog, IconButton, NameForm } from '../ui/kit'
 import { baseName } from '../library/format'
 import { nPhotos } from '../batch/run'
 import { ExportForm } from './ExportForm'
 import { BUILTIN_EXPORTS, outputSize, previewName, runExport } from './exportRun'
 import { ChooseFolder } from './FolderBrowser'
+import { SaveTo } from './SaveTo'
 import { saveSettings, useSession } from './session'
 
 const same = (a: ExportSettings, b: ExportSettings) => JSON.stringify({ ...a, dest: '' }) === JSON.stringify({ ...b, dest: '' })
@@ -33,8 +34,7 @@ export function ExportDialog({ ids, onClose }: { ids: string[]; onClose(): void 
         {naming === null ? <Button size="sm" variant="ghost" onClick={() => setNaming('')}>Save these settings…</Button>
           : <NameForm label="Preset name" action="Save" value={naming} onChange={setNaming} onSave={save} />}</div>
       <div className="exp-f">
-        <Field label="Save to" grow><Segmented label="Save to" value={s.dest ? 'folder' : 'beside'} onChange={(v) => (v === 'beside' ? set({ dest: '' }) : setChoosing(true))} options={{ beside: 'Exports folder beside the original', folder: 'One folder' }} />
-          {s.dest && <FolderRow path={s.dest} onChange={() => setChoosing(true)} />}</Field>
+        <SaveTo dest={s.dest} beside="Exports folder beside the original" onDest={(dest) => set({ dest })} onBrowse={() => setChoosing(true)} />
         <ExportForm s={s} set={set} sizeNote={`${w} × ${h} px${many ? ' for the first photo' : ''}`} nameNote={many ? `${previewName(first, s)}, ${previewName(photos.get(ids[1])!, s, 2)}${ids.length > 2 ? '…' : ''}` : previewName(first, s)} />
       </div>
     </div>

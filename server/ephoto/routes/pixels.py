@@ -10,6 +10,7 @@ from fastapi import APIRouter, Body, Request
 from pydantic import BaseModel
 from starlette.responses import Response
 
+from .. import drive
 from ..jobs import UserError
 from .common import OK, JSONBytes, Svc, container, parse_container, read_body, run
 
@@ -106,6 +107,7 @@ async def export_image(request: Request, s: Svc) -> JSONBytes:
             raise UserError("The export request is incomplete.") from e
         if bits not in (8, 16) or w <= 0 or h <= 0 or len(payload) != w * h * 3 * (bits // 8):
             raise UserError("The exported picture didn’t arrive complete. Try again.")
+        drive.check(str(settings.get("dest") or ""))
         a = np.frombuffer(payload, np.uint8 if bits == 8 else np.dtype("<u2")).reshape(h, w, 3)
         try:
             return s.backends.encode.export_image(a, p["path"], p, settings, seq)

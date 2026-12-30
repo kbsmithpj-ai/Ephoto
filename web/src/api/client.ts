@@ -1,6 +1,6 @@
 /** Typed client for the local server. docs/API.md is the matching spec. Works in window and worker. */
 import type {
-  AiMask, AnalyzeResult, AppConfig, BlemishCandidate, Collection, ExportSettings, FsListing, HealPatch, HealResult, Job, ModelAddon, Photo,
+  AiMask, AnalyzeResult, AppConfig, BlemishCandidate, Collection, DriveAccount, ExportSettings, FsListing, HealPatch, HealResult, Job, ModelAddon, Photo,
   PhotoInfo, PixelLevel, PixelSource, Preset, Recipe, Snapshot,
 } from '../types/models'
 import type { AiMaskKind, EditParams, HealOp } from '../types/edits'
@@ -134,6 +134,10 @@ export const api = {
     const pre = new Uint8Array(off); pre.set([0x45, 0x50, 0x48, 0x31]); new DataView(pre.buffer).setUint32(4, head.length, true); pre.set(head, 8)
     return json('/export/image', { method: 'POST', body: new Blob([pre, data as unknown as BlobPart]), headers: { 'Content-Type': 'application/octet-stream' } })
   },
+  /** Google Drives on this computer */
+  drive: () => get<DriveAccount[]>('/drive'),
+  /** the folder to export to in one of them, made if needed */
+  openDrive: (path: string) => post<{ path: string }>('/drive', { path }),
   revealPath: (path: string) => post<Ok>('/reveal', { path }),
 
   // ---- jobs

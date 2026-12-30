@@ -15,6 +15,7 @@ from starlette.testclient import TestClient
 
 from ephoto import fsbrowse
 from ephoto.app import create_app
+from ephoto.jobs import UserError
 
 
 @pytest.fixture
@@ -337,3 +338,44 @@ def test_events_and_disconnects_on_a_real_server(tmp_path, b):
     t.join(5)
     lt.join(5)
     assert not t.is_alive() and not lt.is_alive() and time.time() - begin < 3
+
+
+@pytest.fixture
+def drive_home(tmp_path, monkeypatch):
+    monkeypatch.setattr(fsbrowse, "MAC", True)
+    monkeypatch.setattr(fsbrowse, "WIN", False)
+    monkeypatch.setattr(fsbrowse.Path, "home", classmethod(lambda _: tmp_path))
+    return tmp_path
+
+
+def test_google_drive_folder(c, drive_home):
+    assert c.get("/api/drive").json() == []
+    root = drive_home / "Library/CloudStorage/GoogleDrive-me@example.com"
+    root.mkdir(parents=True)
+    (root.parent / "Dropbox").mkdir()
+    assert c.get("/api/drive").json() == [{"account": "me@example.com", "path": str(root)}]
+    assert "signed in" in c.post("/api/drive", json={"path": str(root)}).json()["detail"]  # the app isn't running
+    (root / "My Drive").mkdir()
+    for _ in range(2):
+        assert c.post("/api/drive", json={"path": str(root)}).json() == {"path": str(root / "My Drive/Ephoto")}
+    assert (root / "My Drive/Ephoto").is_dir()
+    assert c.post("/api/drive", json={"path": str(drive_home)}).status_code == 404
+
+
+def test_google_drive_kept_in_the_home_folder(c, drive_home):
+    (drive_home / "My Drive").mkdir()
+    (drive_home / "My Drive old").mkdir()
+    path = str(drive_home / "My Drive")
+    assert c.get("/api/drive").json() == [{"account": "My Drive", "path": path}]
+    assert c.post("/api/drive", json={"path": path}).json() == {"path": str(drive_home / "My Drive/Ephoto")}
+
+
+def test_no_export_to_a_drive_that_is_signed_out(drive_home):
+    from ephoto import drive
+    root = drive_home / "Library/CloudStorage/GoogleDrive-me@example.com"
+    with pytest.raises(UserError, match="isn’t signed in"):
+        drive.check(str(root / "My Drive/Ephoto"))
+    root.mkdir(parents=True)
+    drive.check(str(root / "My Drive/Ephoto"))
+    drive.check("")
+    drive.check(str(drive_home / "Pictures"))

@@ -147,6 +147,8 @@ export interface AnalyzeResult {
 
 export interface Job { id: string; kind: string; title: string; done: number; total: number; state: 'running' | 'done' | 'error' | 'cancelled'; message: string; /** imports: the importId of the photos this job adds */ importId?: string }
 export interface Snapshot { id: string; photoId: string; name: string; createdAt: string; edit: EditParams }
+/** a Google Drive that Google's own app keeps on this computer */
+export interface DriveAccount { account: string; path: string }
 export interface FsEntry { name: string; path: string; isDir: boolean; photoCount: number }
 export interface FsListing { path: string; parent: string | null; entries: FsEntry[]; places: { name: string; path: string; kind: 'home' | 'pictures' | 'volume' | 'desktop' | 'camera' | 'downloads' }[]; photoCount: number }
 export interface AppConfig { version: string; platform: string; dataDir: string; cacheBytes: number; cacheLimitBytes: number; ai: { subject: boolean; face: boolean; inpaint: boolean }; settings: Record<string, any> }
