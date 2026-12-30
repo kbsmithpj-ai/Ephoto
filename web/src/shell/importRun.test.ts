@@ -29,6 +29,11 @@ test('one file that can’t be read does not hide the rest of a dropped folder',
   const files = await filesFromDrop({ items: [{ webkitGetAsEntry: () => folder }], files: [] } as unknown as DataTransfer)
   expect(files.map((f) => f.name)).toEqual(['2.RAF', '3.RAF'])
 })
+test('a dropped file whose entry can’t be opened is still read', async () => {
+  const entry = { name: '1.RAF', fullPath: '/1.RAF', isFile: true, file: (_: unknown, no: (e: Error) => void) => no(new Error('no path')) }
+  const files = await filesFromDrop({ items: [{ webkitGetAsEntry: () => entry, getAsFile: () => new File([], '1.RAF') }], files: [] } as unknown as DataTransfer)
+  expect(files.map((f) => f.name)).toEqual(['1.RAF'])
+})
 
 describe('after a drop', () => {
   const photo = (id: string, importId: string, importedAt: string) => ({ id, importId, importedAt, fileName: id, takenAt: '2019', keywords: [], rating: 0 }) as unknown as Photo

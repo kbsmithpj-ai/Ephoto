@@ -203,8 +203,9 @@ try {
       const d = new DataTransfer(); d.items.add(new File([await new Promise((ok) => c.toBlob(ok, 'image/jpeg'))], name, { type: 'image/jpeg' }))
       for (const type of ['dragenter', 'dragover', 'drop']) { document.querySelector('.app').dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: d })); await new Promise((ok) => setTimeout(ok, 60)) }
     }, [name, color])
-    await page.goto(base); await page.waitForSelector('.cell img', { timeout: 30000 }); await drop('DROP1.jpg', '#a63'); await page.locator('.cell.picked[aria-label^="DROP1"]').waitFor(); await shot('19-dropped')
-    await page.keyboard.press('d'); await settled(); await drop('DROP2.jpg', '#36a'); await page.locator('.fs-cell.act[title="DROP2.jpg"]').waitFor(); await settled(); await shot('20-dropped-develop')
+    const shown = (sel) => page.locator(sel).waitFor({ timeout: 20000 }).catch(async () => { throw new Error(`not shown: ${sel}; the page says "${await page.locator('.toasts').innerText()}"; library: ${(await photos()).map((p) => p.fileName)}`) })
+    await page.goto(base); await page.waitForSelector('.cell img', { timeout: 30000 }); await drop('DROP1.jpg', '#a63'); await shown('.cell.picked[aria-label^="DROP1"]'); await shot('19-dropped')
+    await page.keyboard.press('d'); await settled(); await drop('DROP2.jpg', '#36a'); await shown('.fs-cell.act[title="DROP2.jpg"]'); await settled(); await shot('20-dropped-develop')
   })
   await check('originals are byte-for-byte unchanged', async () => { const now = await Promise.all(originals.map(sha)); assert(now.every((h, i) => h === before[i]), 'an original changed!') })
   await check('no page errors', async () => { assert(!errors.length, [...new Set(errors)].join(' | ')) })

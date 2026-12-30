@@ -95,11 +95,16 @@ export function withoutPairs(files: File[]): { files: File[]; paired: number } {
 }
 /** files + everything inside dropped folders */
 export async function filesFromDrop(dt: DataTransfer): Promise<File[]> {
-  const out: File[] = [], entries = [...dt.items].map((i) => i.webkitGetAsEntry?.()).filter((e): e is FileSystemEntry => !!e)
+  const out: File[] = [], entries: FileSystemEntry[] = [], given = new Map<FileSystemEntry, File>()
+  for (const i of [...dt.items]) {
+    const e = i.webkitGetAsEntry?.(), f = e?.isFile ? i.getAsFile?.() : null
+    if (e) entries.push(e)
+    if (e && f) given.set(e, f) // Safari can't open the entry of a file that isn't on the disk
+  }
   if (!entries.length) return [...dt.files]
   const walk = async (e: FileSystemEntry): Promise<void> => {
     if (e.name.startsWith('.')) return
-    if (e.isFile) { const f = await new Promise<File>((ok, no) => (e as FileSystemFileEntry).file(ok, no)); folderOf.set(f, e.fullPath.slice(0, -e.name.length)); out.push(f); return }
+    if (e.isFile) { const f = given.get(e) ?? await new Promise<File>((ok, no) => (e as FileSystemFileEntry).file(ok, no)); folderOf.set(f, e.fullPath.slice(0, -e.name.length)); out.push(f); return }
     const r = (e as FileSystemDirectoryEntry).createReader()
     for (;;) { const part = await new Promise<FileSystemEntry[]>((ok, no) => r.readEntries(ok, no)); if (!part.length) break; for (const c of part) await tryWalk(c) }
   }
