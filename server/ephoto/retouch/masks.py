@@ -138,7 +138,7 @@ def _face_crop(f, shape, grow=0.7):
 
 
 def feature_zones(f, shape):
-    """(crop, zone, near, hard) for one face: eyes+brows, nostrils and lips; the wider area around them; eyes and lips proper."""
+    """(crop, zone, near, hard) for one face: eyes, nostrils and lips; how careful to be around them (1 creases, 2 brows and rims); eyes and lips proper."""
     crop = _face_crop(f, shape)
     _, ex, ey, d = _face_frame(f)
     p = f["pts"]
@@ -147,9 +147,12 @@ def feature_zones(f, shape):
     def ells(*parts):
         """Union of ellipses: centre, how far down from it, half width, half height."""
         return np.any([_ell(crop, c + down * d * ey, rx, ry * d, ex) < 1 for c, down, rx, ry in parts], 0)
-    zone = ells(*((e, -0.14, 0.37 * d, 0.32) for e in p[:2]), (p[2], 0.10, 0.32 * d, 0.13), (mouth, 0.04, 0.49 * mw, 0.22))
+    zone = ells(*((e, -0.03, 0.31 * d, 0.21) for e in p[:2]), (p[2], 0.10, 0.23 * d, 0.11), (mouth, 0.02, 0.5 * mw, min(0.16, 0.2 * mw / d)))
+    # people do have moles in a brow, beside the nose and under the lip, but it takes a very clear one to tell
+    rim = zone | ells(*((e, -0.15, 0.38 * d, 0.34) for e in p[:2]), (p[2], 0.10, 0.32 * d, 0.13), (mouth, 0.04, 0.49 * mw, 0.22))
     # around eyes and mouth creases and shadows are normal: only clearly red marks count there
-    near = zone | ells(*((e, 0.06, 0.62 * d, 0.48) for e in p[:2]), (mouth, 0.04, 0.78 * mw, 0.42))
+    near = rim | ells(*((e, 0.06, 0.62 * d, 0.48) for e in p[:2]), (mouth, 0.04, 0.78 * mw, 0.42))
+    near = near.astype(np.uint8) + rim
     hard = ells(*((e, 0, 0.27 * d, 0.14) for e in p[:2]), (mouth, 0.02, 0.55 * mw, 0.17))
     return crop, zone, near, hard
 
