@@ -35,6 +35,8 @@ export function cropScale(c: Crop, p: Size): number {
   return Math.min(w / (c.w * p.w), h / (c.h * p.h), Math.min(Math.max(1, s.w - 40) / p.w, Math.max(1, s.h - 40) / p.h) * 3)
 }
 export const cropView = { scale: 1 }
+/** the zoom that fits a picture of this size: up to the edges in the full view */
+export const fitOf = (out: Size) => fitZoom(out, ui().stage, ui().full ? 0 : undefined)
 
 export function currentView(): ViewState {
   const { stage, view, crop } = ui(), k = stage.dpr
@@ -43,7 +45,7 @@ export function currentView(): ViewState {
     return { width: Math.max(1, Math.round(p.w * z)), height: Math.max(1, Math.round(p.h * z)), zoom: z, cx: 0.5, cy: 0.5 }
   }
   const out = outSize(shown()), width = Math.max(1, Math.round(stage.w * k)), height = Math.max(1, Math.round(stage.h * k))
-  const zoom = view.mode === 'fit' ? fitZoom(out, stage) : view.mode === 'fill' ? fillZoom(out, stage) : view.zoom
+  const zoom = view.mode === 'fit' ? fitOf(out) : view.mode === 'fill' ? fillZoom(out, stage) : view.zoom
   const [cx, cy] = view.mode === 'fit' ? [0.5, 0.5] : clampCentre(view.cx, view.cy, zoom, out, stage)
   return { width, height, zoom, cx, cy }
 }
@@ -74,7 +76,7 @@ export function zoomTo(zoom: number | 'fit' | 'fill', at?: Pt) {
   const u = ui(), v = currentView()
   if (u.crop) return
   if (zoom === 'fit' || zoom === 'fill') return void u.patch('view', { mode: zoom, cx: 0.5, cy: 0.5 })
-  const out = outSize(shown()), fit = fitZoom(out, u.stage)
+  const out = outSize(shown()), fit = fitOf(out)
   const z = clamp(zoom, Math.min(fit, 0.05), 8), k = u.stage.dpr
   const px = at ? at[0] * k - v.width / 2 : 0, py = at ? at[1] * k - v.height / 2 : 0
   const ox = clamp(v.cx + px / (out.w * v.zoom), 0, 1), oy = clamp(v.cy + py / (out.h * v.zoom), 0, 1)
@@ -83,7 +85,7 @@ export function zoomTo(zoom: number | 'fit' | 'fill', at?: Pt) {
 }
 /** Smooth wheel / pinch zoom that settles into Fit instead of drifting around it. */
 export function zoomBy(f: number, at: Pt) {
-  const v = currentView(), fit = fitZoom(outSize(shown()), ui().stage)
+  const v = currentView(), fit = fitOf(outSize(shown()))
   if (v.zoom * f <= fit * 1.02 && f < 1) return zoomTo('fit')
   zoomTo(v.zoom * f, at)
 }

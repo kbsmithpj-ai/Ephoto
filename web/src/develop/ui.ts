@@ -27,6 +27,8 @@ const KEPT = {
 const START = {
   stage: { w: 0, h: 0, dpr: 1 },
   view: { mode: 'fit' as 'fit' | 'fill' | 'free', zoom: 0.1, cx: 0.5, cy: 0.5 },
+  /** the photo fills the whole window; holds the zoom to go back to */
+  full: null as null | { mode: 'fit' | 'fill' | 'free'; zoom: number; cx: number; cy: number },
   spaceHeld: false, altHeld: false,
 
   /** temporary replacement for the edit on the main canvas (hover preview) */

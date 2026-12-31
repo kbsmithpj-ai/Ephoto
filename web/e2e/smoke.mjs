@@ -150,6 +150,16 @@ try {
     await tool('Mask'); await page.locator('.dv-kinds button').filter({ hasText: kind }).first().click(); await sleep(200); await drag(from, to); const e = await until('mask', async () => { const x = await saved(); return x?.masks.length === 1 && x }); assert(e.masks[0].components[0].shape.type === kind.toLowerCase(), 'wrong shape')
     await page.mouse.move(5, 500); await sleep(1800); const a = await look(); await slider('Exposure', 12); await sleep(700); const b = await look(); await shot('13-mask-' + kind.toLowerCase()); assert(mean(b) > mean(a) + 1, `no effect ${mean(a)} ${mean(b)}`); await resetAll()
   })
+  await check('double-click fills the window with the photo and goes back', async () => {
+    await tool('Edit'); const box = () => canvas.boundingBox(), was = await box(), { width, height } = page.viewportSize(), zoom = () => page.locator('.dv-zoom .on').innerText()
+    await page.getByRole('button', { name: '100%', exact: true }).first().click(); await sleep(300)
+    const twice = async () => { await page.mouse.dblclick(...await at(0.5, 0.5)); await sleep(700) }, big = async () => { const b = await box(); return Math.abs(b.width - width) < 1 && Math.abs(b.height - height) < 1 }
+    await twice(); assert(await big(), 'did not fill the window'); await shot('14a-full-view'); assert(await page.evaluate(() => document.elementFromPoint(innerWidth / 2, 4).closest('.dv-stage')), 'something covers the photo')
+    await twice(); assert(Math.abs((await box()).width - was.width) < 1, 'did not go back'); assert(await zoom() === '100%', 'lost the zoom')
+    await twice(); await page.keyboard.press('Escape'); await sleep(300); assert(!(await big()), 'Esc did not go back')
+    await twice(); await page.keyboard.press('r'); await sleep(300); assert(!(await big()) && await page.locator('.dv-crop').count(), 'the crop tool did not get its panel'); await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: 'Fit', exact: true }).click(); await sleep(300)
+  })
   await check('100% view loads full detail', async () => { await tool('Edit'); await page.keyboard.press('z'); await until('full pixels', async () => !(await page.getByText(/Loading full detail/i).count()), 60000); await sleep(4000); await until('full pixels', async () => !(await page.getByText(/Loading full detail/i).count()), 60000); await shot('14-100-percent'); await page.keyboard.press('z') })
   await check('everything made bigger: one panel at a time, nothing out of reach, the photo still sharp', async () => {
     const size = page.viewportSize(), scale = (k) => page.evaluate((n) => { window.ephotoPixels = n; window.dispatchEvent(new Event('resize')) }, k) // what the Mac app does

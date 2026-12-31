@@ -34,8 +34,10 @@
 /* stage */
 .dv-stage { flex: 1; position: relative; min-height: 0; overflow: hidden; background: var(--bg-0); outline: 0; touch-action: none; }
 .dv-stage.free { cursor: grab; } .dv-stage.grabbing, .dv-stage.grabbing * { cursor: grabbing !important; }
+/* the photo over the whole window: above the app, below menus, drops and messages */
+.dv-stage.full { position: fixed; inset: 0; z-index: 90; }
 .dv-ph { margin: auto; object-fit: cover; }
-.dv-pill { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 5; padding: 4px 11px; border-radius: 12px; background: rgb(20 20 20 / .82); white-space: nowrap; pointer-events: none; } .dv-pill button { pointer-events: auto; padding-left: 6px; color: var(--accent); }
+.dv-pill { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 5; padding: 4px 11px; border-radius: 12px; background: rgb(20 20 20 / .82); white-space: nowrap; pointer-events: none; } .dv-pill button { pointer-events: auto; padding-left: 6px; color: var(--accent); } .dv-pill.top { top: 14px; bottom: auto; }
 /* over the waiting picture a message needs a ground of its own */
 .dv-ph ~ .dv-state { background: var(--bg-1); padding: var(--s-5); border-radius: var(--r-3); }
 .dv-state { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(440px, 86%); display: grid; justify-items: center; gap: 10px; text-align: center; cursor: default; } .dv-state svg { color: var(--fg-2); } .dv-state .btn svg { color: inherit; } .dv-state h3 { margin: 4px 0 0; font-size: var(--t-lg); font-weight: 600; color: var(--fg-0); } .dv-state p { margin: 0 0 6px; overflow-wrap: anywhere; user-select: text; } .dv-state b { font-weight: 500; color: var(--fg-0); }

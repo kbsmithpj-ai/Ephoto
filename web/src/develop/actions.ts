@@ -77,11 +77,20 @@ useDevelop.subscribe((a, b) => {
   if (a.tool === 'crop' && (a.info !== b.info || (ui().crop && !(same(a.edit.crop, b.edit.crop) && same(a.edit.orient, b.edit.orient))))) enterCrop()
 })
 
+// ------------------------------------------------------------ full view
+/** Show the photo over the whole window, or go back to the panels and the zoom from before. */
+export function setFull(on: boolean) {
+  const { full, view, set } = ui()
+  if (on === !!full) return
+  set(full ? { full: null, view: full } : { full: view, view: { mode: 'fit', zoom: view.zoom, cx: 0.5, cy: 0.5 } })
+}
+
 // ------------------------------------------------------------ tools
 export function setTool(t: ReturnType<typeof dev>['tool']) {
   const cur = dev().tool
   if (cur === 'crop' && ui().crop) commitCrop()
   const next = cur === t ? 'none' : t
+  if (next !== 'none') setFull(false) // tools need their panel
   ui().set({ drawing: null, targeted: null, spotView: false, levelTool: false, maskPeek: false, preview: null })
   if (ui().blemish.drawing) ui().patch('blemish', { drawing: false })
   if (next !== 'heal') ui().set({ hideHeals: false })
