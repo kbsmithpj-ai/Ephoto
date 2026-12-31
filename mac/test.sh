@@ -63,5 +63,12 @@ screencapture -x bigger-again.png || true # the size is remembered
 pkill -KILL -x Ephoto
 wait_for "the server to stop after a crash" 20 down
 shasum -c before.txt
+open -a Ephoto
+wait_for "the third start" 60 up
+mkdir -p "$PWD/From Finder" && sips -s format jpeg mac/Ephoto.icns --out "$PWD/From Finder/Dropped.jpg" >/dev/null
+xcrun swiftc mac/drop-check.swift -o dist/drop-check && dist/drop-check "$site/" "$PWD/From Finder"
+[ -f "$HOME/Ephoto/Uploads/From Finder/Dropped.jpg" ]
+osascript -e 'tell application "Ephoto" to quit'
+wait_for "Ephoto and its server to stop again" 20 down
 codesign --verify --deep --strict /Applications/Ephoto.app
 say "all checks passed"
