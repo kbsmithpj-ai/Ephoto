@@ -7,10 +7,10 @@ import { same } from '../types/edits'
 import type { Photo } from '../types/models'
 import { Button, cx, drag, listen } from '../ui/kit'
 import { pixelRatio } from '../ui/pixels'
-import { dev, reopen, ui } from './actions'
+import { dev, reopen, setFull, ui } from './actions'
 import { LocateDialog } from './LocateDialog'
-import { clamp, fitZoom, localPt } from './geometry'
-import { attach, clearReadout, panBy, readAt, session, toggleZoom, useSession, zoomBy } from './view'
+import { clamp, localPt } from './geometry'
+import { attach, clearReadout, fitOf, panBy, readAt, session, useSession, zoomBy } from './view'
 import { CropOverlay, useCropCanvasStyle } from './tools/CropTool'
 import { HealOverlay } from './tools/HealOverlay'
 import { MaskOverlay } from './tools/MaskOverlay'
@@ -28,7 +28,7 @@ export function Stage() {
   const wrap = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null)
   const { photoId, tool, loading, error } = useDevOf('photoId', 'tool', 'loading', 'error'), photo = useLibrary((s) => (photoId ? s.photos.get(photoId) : undefined))
   const ses = useSession()
-  const space = useUi((s) => s.spaceHeld), free = useUi((s) => s.view.mode !== 'fit'), targeted = useUi((s) => !!s.targeted), cropping = useUi((s) => !!s.crop)
+  const space = useUi((s) => s.spaceHeld), free = useUi((s) => s.view.mode !== 'fit'), targeted = useUi((s) => !!s.targeted), cropping = useUi((s) => !!s.crop), full = useUi((s) => !!s.full)
   const split = useDevelop((s) => s.compareSplit !== null)
   const cropStyle = useCropCanvasStyle()
   // exactly as big as the pixels drawn into it (currentView), so none are stretched when the stage isn't a whole number of them
@@ -72,8 +72,8 @@ export function Stage() {
   const failed = !missing && (loading === 'error' ? error : ses.photoId === photoId && ses.level === null ? ses.error : null)
   const ready = ses.level !== null && ses.photoId === photoId
   return (
-    <div ref={wrap} className={cx('dv-stage', free && 'free')} role="application" aria-label={photo ? `Photo ${photo.fileName}` : 'Photo'} tabIndex={-1}
-      onPointerDown={down} onDoubleClick={(e) => { if (tool === 'none' && !targeted) toggleZoom(local(e)) }}
+    <div ref={wrap} className={cx('dv-stage', free && 'free', full && 'full')} role="application" aria-label={photo ? `Photo ${photo.fileName}` : 'Photo'} tabIndex={-1}
+      onPointerDown={down} onDoubleClick={(e) => { if (photo && tool === 'none' && !targeted && !(e.target as Element).closest('.dv-state, .dv-split, dialog')) setFull(!full) }}
       onPointerMove={(e) => readAt(local(e))} onPointerLeave={clearReadout}>
       {photo && !ready && !missing && <Placeholder photo={photo} />}
       <canvas ref={canvas} className={cropping ? 'crop' : ''} style={{ ...(cropping ? cropStyle : drawn), visibility: ready && !missing ? 'visible' : 'hidden' }} />
@@ -90,14 +90,22 @@ export function Stage() {
       {ses.unsupported && <div className="dv-state"><ImageOff size={28} /><h3>Ephoto needs WebGL 2 to draw photos</h3><p>Turn on hardware acceleration in your browser settings, then reload. ({ses.unsupported})</p></div>}
       {!photo && !photoId && <div className="dv-state"><h3>No photo open</h3><p>Pick a photo in the filmstrip, or go back to the library with G.</p></div>}
       <Status />
+      {full && <WayBack />}
     </div>
   )
 }
 
 function Placeholder({ photo }: { photo: Photo }) {
-  const stage = useUi((s) => s.stage)
-  const a = photo.aspect || photo.width / photo.height || 1.5, w = a * fitZoom({ w: a, h: 1 }, stage) / stage.dpr
+  const stage = useUi((s) => s.stage); useUi((s) => s.full)
+  const a = photo.aspect || photo.width / photo.height || 1.5, w = a * fitOf({ w: a, h: 1 }) / stage.dpr
   return <img key={photo.id} className="dv-ph" alt="" draggable={false} src={api.thumbUrl(photo, 1600)} style={{ width: w, height: w / a }} />
+}
+
+/** Says for a moment how to leave the full view. */
+function WayBack() {
+  const [show, setShow] = useState(true)
+  useEffect(() => { const t = setTimeout(() => setShow(false), 2500); return () => clearTimeout(t) }, [])
+  return show ? <div className="dv-pill top" role="status">Double-click or press Esc to go back</div> : null
 }
 
 /** One quiet line at the bottom of the canvas. Appears only when something takes longer than a moment. */

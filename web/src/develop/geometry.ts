@@ -21,6 +21,7 @@ export const localPt = (el: Element, e: { clientX: number; clientY: number }): P
 export const localPart = (el: Element, e: { clientX: number; clientY: number }): Pt => { const r = el.getBoundingClientRect(), p = localPt(el, e); return [p[0] / r.width, p[1] / r.height] }
 
 // ---------------------------------------------------------------- view
+/** `pad` = room left around the photo, in css px */
 export const fitZoom = (out: Size, stage: StageSize, pad = Math.min(24, stage.w * 0.05, stage.h * 0.05)) =>
   Math.min(((stage.w - pad * 2) * stage.dpr) / out.w, ((stage.h - pad * 2) * stage.dpr) / out.h)
 export const fillZoom = (out: Size, stage: StageSize) => Math.max((stage.w * stage.dpr) / out.w, (stage.h * stage.dpr) / out.h)

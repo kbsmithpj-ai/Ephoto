@@ -3,7 +3,7 @@ import { useEffect } from 'react'
 import * as act from '../library/actions'
 import { openApply, openCopySettings, openExport } from '../shell/dialogs'
 import { listen } from '../ui/kit'
-import { cancelCrop, deleteMask, dev, rotate90, setTool, stepPhoto, ui } from './actions'
+import { cancelCrop, deleteMask, dev, rotate90, setFull, setTool, stepPhoto, ui } from './actions'
 import { resizeBrush } from './Stage'
 import { nudgeCrop, swapCropAspect } from './tools/CropTool'
 import { deleteHeal, rerollHeal } from './tools/heal'
@@ -18,7 +18,8 @@ const zoomCentre = (f: number) => { const s = ui().stage; zoomBy(f, [s.w / 2, s.
 function openMask(k: 'brush' | 'linear' | 'radial') { if (dev().tool !== 'mask') setTool('mask'); startMask(k) }
 function escape(): boolean {
   const u = ui(), d = dev()
-  if (u.targeted) u.set({ targeted: null })
+  if (u.full) setFull(false)
+  else if (u.targeted) u.set({ targeted: null })
   else if (u.levelTool) u.set({ levelTool: false })
   else if (u.drawing) u.set({ drawing: null })
   else if (u.blemish.drawing) u.patch('blemish', { drawing: false })
@@ -64,6 +65,7 @@ function handle(e: KeyboardEvent): boolean {
     case 'Enter': if (!crop || (e.target as Element)?.closest?.('button')) return false; setTool('crop'); break
     case 'Escape': return escape()
     case 'Tab': {
+      if (u.full) { setFull(false); break } // the panels are behind the photo
       // moving through controls by keyboard keeps working; after a click or drag Tab hides the panels
       const el = document.activeElement as HTMLElement | null
       if (e.shiftKey || (el && el !== document.body && !pointerLast)) { mark(false); return false }

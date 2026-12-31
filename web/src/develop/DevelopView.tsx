@@ -2,7 +2,7 @@
 import { useEffect } from 'react'
 import { Filmstrip } from '../library/Filmstrip'
 import { useLibrary } from '../state/library'
-import { commitCrop, dev, openPhoto, ui } from './actions'
+import { commitCrop, dev, openPhoto, setFull, ui } from './actions'
 import { useDevelop } from '../state/develop'
 import { useDevelopKeys } from './keys'
 import { LeftPanel } from './panels/LeftPanel'
@@ -24,7 +24,7 @@ function useActivePhoto() {
       if (cur && a.selection !== b.selection && a.selection.size > b.selection.size && a.selection.has(cur) && b.selection.has(cur)) return useLibrary.setState({ activeId: cur })
       if (a.activeId !== cur) openPhoto(a.activeId)
     })
-    return () => { off(); if (ui().crop) commitCrop(); ui().set({ preview: null, drawing: null, targeted: null }); dev().close() }
+    return () => { off(); if (ui().crop) commitCrop(); setFull(false); ui().set({ preview: null, drawing: null, targeted: null }); dev().close() }
   }, [])
 }
 

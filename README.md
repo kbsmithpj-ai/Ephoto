@@ -45,6 +45,7 @@ You don't need to install Python yourself on any of them.
 | Export | Select photos → **Export** |
 | Send finished photos to Google Drive | Install [Google Drive for desktop](https://www.google.com/drive/download/) and sign in, once. Then **Export** → **Google Drive**. They go into an `Ephoto` folder in My Drive, and Google's app uploads them. Ephoto remembers the choice for next time |
 | Make all text and tools bigger or smaller | `⌘ +` and `⌘ −`, back to normal with `⌘ 0` (`Ctrl` on Windows and Linux). On a Mac it is in the **View** menu too, up to three times the normal size. When there is only room for one side panel, the panel buttons in the toolbar switch between them |
+| Fill the window with the photo, in Develop | Double-click the photo; again or `Esc` to go back |
 | Zoom in on the photo | `Z`, or `+` and `−` in Develop |
 | See every shortcut | `?` |
 
