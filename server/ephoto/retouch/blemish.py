@@ -18,6 +18,7 @@ from ._img import LRU, LUMA, area, bbox, blur, close, dilate, enc, resize_long
 LONG = 1920          # dust and specks
 FACE = 640           # faces are examined at about this width
 LIMIT = 400
+CAP = 1.7            # how far above calm skin a busy patch may raise the bar for marks beside it
 _cache = LRU(8 << 20)
 _pool = ThreadPoolExecutor(3, thread_name_prefix="find")
 _grid = ThreadPoolExecutor(4, thread_name_prefix="scale")     # leaf work only, never waits on itself
@@ -48,8 +49,16 @@ class _Scale:
         mean = lambda a: cv2.resize(cv2.blur(area(a, max(1, size[0] // g), max(1, size[1] // g)), (13, 13)), size)
         q = cv2.sqrt(np.abs(self.r))
         self.ok = None if allow is None else fit(allow)
-        lv = mean(q) if allow is None else mean(q * self.ok) / np.maximum(mean(self.ok), 0.08)
-        self.level = 1.2 * lv ** 2
+        if allow is None:
+            self.level = 1.2 * mean(q) ** 2
+        else:
+            # on skin: what the calmest third of it does is normal. A brow, a strand or a jaw line nearby counts no more than
+            # a few times that, or it would hide the marks around it; hair is like that everywhere and still raises the bar
+            n = np.maximum(mean(self.ok), 0.08)
+            lv = mean(q * self.ok) / n
+            on = self.ok > 0.5
+            calm = float(np.quantile(lv[on], 0.3)) if on.any() else 1.0
+            self.level = 1.2 * (mean(np.minimum(q, CAP * calm) * self.ok) / n) ** 2
 
 
 def _peaks(S, base, mult, sign=1, border=0, limit=1500):
@@ -132,7 +141,7 @@ class _Look:
         self.fit = fit + 0.3 * (np.minimum(prof[:, 2], 1) - 0.85) - 0.1 * np.hypot(bx, by) / c
 
 
-def _collect(c, r0, look, gate, score, kind, grow, extra, red=None):
+def _collect(c, r0, look, gate, score, kind, grow, extra, red=None, stray=None):
     # lowest sensitivity 0..100 from which `gate(s in 0..1)` holds all the way up; 101 = never
     low = 101 - np.logical_and.accumulate([gate(q / 100) for q in range(100, -1, -1)]).sum(0)
     # radius (in units of r0) where the mark has faded to 0.16, kept within reason
@@ -143,7 +152,7 @@ def _collect(c, r0, look, gate, score, kind, grow, extra, red=None):
     t = np.clip((a - 0.16) / np.maximum(a - b, 1e-3), 0, 1)
     r = np.clip(_RAD[i - 1] + t * (_RAD[i] - _RAD[i - 1]), 1.0, 2.6) * r0 * grow + extra
     return [{"x": float(c[i, 2]), "y": float(c[i, 1]), "r": float(r[i]), "score": float(np.clip(score[i], 0, 1)), "kind": kind, "min": int(low[i]),
-             "red": 0.0 if red is None else float(red[i])} for i in np.nonzero(low <= 100)[0]]
+             "red": 0.0 if red is None else float(red[i]), "stray": stray is not None and bool(stray[i])} for i in np.nonzero(low <= 100)[0]]
 
 
 def _nms(c, w=1.0, h=1.0):
@@ -181,7 +190,7 @@ def _skin_at(full, m, zones, near, fw):
     M = np.float32([[mw / W / sx, 0, (X0 + 0.5 / sx) * mw / W - 0.5], [0, mh / H / sy, (Y0 + 0.5 / sy) * mh / H - 0.5]])
     cut = lambda q: cv2.warpAffine(q.astype(np.float32), M, (w, h), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
     E = enc(a)
-    found = _skin(E @ LUMA, blur(E[..., 0] - E[..., 1], 0.8), cut(m) / 255, cut(zones) > 0.5, cut(near) > 0.5, fw * W * sx)
+    found = _skin(E @ LUMA, blur(E[..., 0] - E[..., 1], 0.8), cut(m) / 255, cut(zones) > 0.5, cut(near), fw * W * sx)
     for f in found:
         f["x"], f["y"], f["r"] = (X0 + (f["x"] + 0.5) / sx) / W, (Y0 + (f["y"] + 0.5) / sy) / H, f["r"] / sx / max(W, H)
     return found
@@ -241,6 +250,16 @@ def _move(found, dx, dy):
         f["y"] += dy
 
 
+def _busy(M, allow, face_w):
+    """How much of the neighbourhood is fine contrast well above what this skin shows where it is calm: hair, cloth, lace."""
+    h = np.abs(M - blur(M, 0.012 * face_w))
+    on = h[::3, ::3][allow[::3, ::3] > 0.5]
+    if not len(on):
+        return np.zeros_like(M)
+    w = 0.05 * face_w
+    return blur((h > max(0.03, 3 * float(np.median(on)))) * allow, w) / np.maximum(blur(allow, w), 0.05)
+
+
 def _skin_pass(M, Y, red, skin, near, allow, sig, face_w):
     base = lambda s: 0.085 * (1 - s) ** 1.5 + 0.022
     mult = lambda s: 4.6 - 2.2 * s
@@ -248,27 +267,37 @@ def _skin_pass(M, Y, red, skin, near, allow, sig, face_w):
     c, r0, bar = _peaks(S, base, mult)
     if not len(c):
         return []
-    P = _polar([M, Y, red, skin, near], c, r0)
+    P = _polar([M, Y, red, skin, near, _busy(M, allow, face_w), allow], c, r0)
     v = _Look(P[..., 0])
     inside, outside = lambda ch: P[:, :, :3, ch].mean((1, 2)), lambda ch: np.median(P[:, :, 6:8, ch].mean(2), 1)
     dy, dr = outside(1) - inside(1), inside(2) - outside(2)
     around = np.minimum(P[:, :, 5:8, 3].mean((1, 2)), np.sort(P[:, :, 6:8, 3].mean(2), 1)[:, 1] * 1.4)
-    crease = inside(4) > 0.5
+    around0 = around
+    crease, rim, busy = inside(4) > 0.5, P[:, :, :4, 4].mean((1, 2)) > 1.4, P[:, :, :, 5].mean((1, 2))
+    busy = busy - (1 - np.exp(-0.5 * (1.7 * r0 / (0.05 * face_w)) ** 2))      # without the mark's own share
     rnd = _round(S, c)
     # shiny highlights are not blemishes, and hair or a nostril is far darker than any mark
     fine = (dy > -0.04) & (dy < 2.2)
     freckle = (r0 < 0.014 * face_w) & (dr < 0.05)
+    # a clean, separate, round mark on calm skin: nothing on a face that belongs there looks like that
+    clear = (v.island > 0.72) & (v.even < 0.22) & (v.mid < 0.28) & (rnd > 0.5) & (v.fit > 0.84) & (busy < 0.28)
+    # a big dark mark takes its own surroundings out of the skin mask
+    around = np.where(clear & (busy < 0.22), np.maximum(around, 0.9 * P[:, :, 5:8, 6].mean((1, 2))), around)
 
     def gate(s):
-        ok = fine & (c[:, 3] > bar(s)) & (v.con > 1.1 * base(s))
+        ok = fine & (c[:, 3] > bar(s) * np.where(clear, 0.8, 1)) & (busy < 0.26 + 0.14 * s) & (v.con > 1.1 * base(s) * np.where(clear, 0.8, 1))
         ok &= (v.island > 0.45 - 0.25 * s) & (v.even < 0.42 + 0.30 * s) & (v.mid < 0.5 + 0.25 * s) & (around > 0.75 - 0.2 * s)
-        ok &= (rnd > 0.42 - 0.17 * s) & (v.fit > 0.88 - 0.25 * s) & (r0 > 0.006 * face_w * (1.3 - s))
-        ok &= ~crease | (dr > 0.24 * (1 - s))
+        ok &= (rnd > 0.42 - 0.17 * s) & (v.fit > 0.84 - 0.25 * s)
+        # pores and noise are small and faint; a small mark that stands out is a mark
+        ok &= (r0 > 0.006 * face_w * (1.3 - s)) | (clear & (v.con > 0.36 * (1 - s) + 0.06))
+        ok &= ~crease | (dr > 0.24 * (1 - s)) | (clear & (dr > 0.12 * (1 - s)) & (v.con > 0.3 * (1 - s)))
+        # in a brow or on the rim of an eye, nostril or lip
+        ok &= ~rim | (clear & (v.island > 0.8) & (v.even < 0.16) & (rnd > 0.6) & (v.con > 0.55 - 0.4 * s) & (dr > 0.2 * (1 - s)))
         if s < 0.7:     # freckles: small, only a little darker, not redder than the skin around them
             ok &= ~(freckle & (dy < 0.55 * (1 - s) + 0.10))
         return ok
     score = 0.5 * np.clip(c[:, 3] / bar(0.5) / 3, 0, 1) + 0.25 * np.clip(v.island, 0, 1) + 0.25 * np.clip(v.con / 0.35, 0, 1)
-    return _collect(c, r0, v, gate, score, "skin", 1.25, 1.2, dr)
+    return _collect(c, r0, v, gate, score, "skin", 1.25, 1.2, dr, ~clear | (busy > 0.12) | (around0 < 0.9))
 
 
 # ---------------------------------------------------------------- dust and specks
@@ -351,13 +380,18 @@ def _find(key, get_linear, scope):
         m, conf = f_skin.result()
         fs = masks.faces(key, get_linear)
         if conf > 0.5 or (scope == "skin" and (m > 127).mean() > 0.004):
-            zones, near = np.zeros((2, *m.shape), bool)
+            zones, near = np.zeros(m.shape, bool), np.zeros(m.shape, np.uint8)
             for f in fs:
                 at, z, n, _ = masks.feature_zones(f, m.shape)
                 zones[at] |= z
-                near[at] |= n
+                near[at] = np.maximum(near[at], n)
             fw = max((f["box"][2] - f["box"][0] for f in fs), default=0.25 * m.shape[1]) / m.shape[1]
             out = _shift(_skin_at(full, m, zones, near, fw), 1.0 if conf > 0.5 else 0.7)
+            # hair, collars and warm backdrops pass for skin: away from the faces only clean marks on calm skin are easy to accept
+            for q in out:
+                if fs and q["stray"] and not any(_on_face(f["box"], q["x"] * m.shape[1], q["y"] * m.shape[0]) for f in fs):
+                    q["min"] += 35
+            out = [q for q in out if q["min"] <= 100]
         avoid = dilate(m > 76, 9) if conf > 0.5 else np.zeros(m.shape, bool)       # where dust and specks are not looked for
         for f in fs:
             b = f["box"]
@@ -368,6 +402,11 @@ def _find(key, get_linear, scope):
     h, w = full.shape[:2]
     return [{**{k: q[k] for k in ("x", "y", "r", "kind")}, "score": round(q["score"], 3), "minSensitivity": q["min"]}
             for q in _nms(out + rest, w / max(h, w), h / max(h, w))[:LIMIT]]
+
+
+def _on_face(b, x, y):
+    w, h = b[2] - b[0], b[3] - b[1]
+    return np.hypot((x - (b[0] + b[2]) / 2) / (0.54 * w), (y - (b[1] + b[3]) / 2) / (0.56 * h)) < 1
 
 
 def find_blemishes(key, get_linear, scope, sensitivity, region=None):

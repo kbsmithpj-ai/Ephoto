@@ -231,6 +231,24 @@ def test_skin_without_faces_and_plain_pictures():
     assert retouch.find_blemishes("b", lambda level: blue.astype(np.float16), "skin", 50) == []
 
 
+def test_skin_marks_beside_hair_and_small_ones():
+    """Hair next to the skin must not hide the marks on it, nor count as marks; small dark marks count although they are small."""
+    a = scene(noise=0.015) * np.array([1.35, 0.85, 0.6], np.float32)
+    rng = np.random.default_rng(5)
+    strands = cv2.GaussianBlur(rng.normal(0, 1, (H, W)).astype(np.float32), (0, 0), 2)
+    strands = cv2.GaussianBlur(strands, (1, 61), 0, sigmaY=20)
+    strands *= 0.6 / strands.std()
+    side = np.clip((np.arange(W) - 0.72 * W) / 30, 0, 1)[None, :]           # the right side is covered in hair
+    a = a * (2 ** ((strands - 0.8) * side))[..., None].astype(np.float32)
+    marks = [(0.69, 0.1, 9, 0.35), (0.69, 0.4, 9, 0.8), (0.66, 0.55, 14, 0.3), (0.66, 0.88, 14, 0.8), (0.1, 0.2, 2.2, 0.8), (0.3, 0.4, 2.6, 0.8), (0.5, 0.6, 3, 0.8)]
+    for x, y, r, stops in marks:
+        a = spot(a, x * W, y * H, r, -stops)
+    f = retouch.find_blemishes("hair", lambda level: a.astype(np.float16), "skin", 30)
+    for x, y, r, _ in marks:
+        assert [q for q in f if np.hypot((q["x"] - x) * W, (q["y"] - y) * H) < max(r, 4)], (x, y)
+    assert len([q for q in f if q["x"] > 0.74]) <= 3
+
+
 def test_masks():
     a = scene(3, 0.02)
     a[:550] = np.array([0.35, 0.5, 0.8], np.float32) * np.exp2(-0.6 * np.mgrid[:550, :W][0][..., None] / 550)
