@@ -4,6 +4,7 @@ import { inSource, lib, members, useLib, useLibrary, type LibrarySource } from '
 import { EMPTY_FILTER, type Collection } from '../types/models'
 import { IconButton, NameForm, Section, useMenu, useOpen } from '../ui/kit'
 import { openExport, openBatch } from '../shell/dialogs'
+import { DropZone } from '../shell/DropZone'
 import { dragging, isPhotoDrag } from './dnd'
 import { buildTree, type FolderNode } from './tree'
 import { filterCount } from './FilterBar'
@@ -63,6 +64,7 @@ export function LeftPanel() {
   const nameField = <NameForm label="Collection name" action={naming?.id ? 'Rename' : 'Create'} value={naming?.name ?? ''} onChange={(name) => setNaming((n) => n && { ...n, name })} onSave={() => void create()} onCancel={() => setNaming(null)} />
   const n = filterCount(filter)
   return <nav className="panel left" aria-label="Sources">
+    <DropZone small />
     <Section id="lib.catalog" title="Catalog">
       {CATALOG.map(([kind, name, Icon], i) => <Item key={kind} src={{ kind }} icon={<Icon size={14} />} name={name} count={counts[i]} />)}
     </Section>

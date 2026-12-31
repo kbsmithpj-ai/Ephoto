@@ -4,6 +4,7 @@ import { nPhotos, useStyles } from '../batch/run'
 import type { FsListing } from '../types/models'
 import { Button, Checkbox, Dialog, FolderRow, Segmented, TextField } from '../ui/kit'
 import { toast } from '../ui/toast'
+import { DropZone } from './DropZone'
 import { ChooseFolder, FolderBrowser, joinPath, photosInside } from './FolderBrowser'
 import { startImport } from './importRun'
 import { saveSettings, useSession } from './session'
@@ -34,6 +35,8 @@ export function ImportDialog({ onClose }: { onClose(): void }) {
   return <Dialog title="Import photos" onClose={onClose} width={940}
     note={<span className="foot-note num">{!l ? '' : picked.size ? `${picked.size} ticked` : n ? `Everything in ${baseName(l.path)}${recursive && sub ? ' and the folders inside it' : ''}` : 'No photos here'}</span>}
     action={<Button variant="primary" disabled={!n || busy || (m === 'copy' && !to)} onClick={() => void go()}>{busy ? 'Starting' : n ? `Import ${nPhotos(n)}` : 'Import'}</Button>}>
+    <DropZone />
+    <p className="imp-or">Or browse the folders and cards on this computer</p>
     <div className="imp">
       <FolderBrowser initial={l?.path} onListing={setL} picked={picked} onPicked={setPicked} />
       <div className="imp-opt">
@@ -50,7 +53,6 @@ export function ImportDialog({ onClose }: { onClose(): void }) {
           {recipes.length > 0 && <optgroup label="Recipes">{recipes.map((r) => <option key={r.id} value={`recipe:${r.id}`}>{r.name}</option>)}</optgroup>}
           <PresetOptions presets={presets} prefix="preset:" suffix=" presets" />
         </select></label>
-        <p className="hint0">You can also drop photos or folders anywhere on this window.</p>
       </div>
     </div>
   </Dialog>
