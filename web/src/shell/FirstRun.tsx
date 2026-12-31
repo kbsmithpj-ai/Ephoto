@@ -4,6 +4,7 @@ import { api } from '../api/client'
 import { Button, Progress } from '../ui/kit'
 import { toast } from '../ui/toast'
 import { openImport } from './dialogs'
+import { DropZone } from './DropZone'
 import { photosInside, sortPlaces, type Place } from './FolderBrowser'
 import { startImport } from './importRun'
 import { defaultDest } from './ImportDialog'
@@ -38,12 +39,13 @@ export function FirstRun() {
     <h1>Bring in your first photos</h1>
     {job ? <div className="first-job"><Progress value={job.total ? job.done / job.total : null} label={job.title} /><p>{job.message || 'Looking for photos'}</p></div> : <>
       <p>Ephoto never changes your original files. Edits are kept separately, on this computer.</p>
+      <DropZone />
       <div className="first-go">
         {f && <Button variant="primary" disabled={busy} icon={f.place.kind === 'camera' ? <Camera size={16} /> : <Images size={16} />} onClick={() => void go(f)}>{`${f.place.kind === 'camera' ? 'Copy' : 'Add'} ${f.count.toLocaleString()} photos from ${f.place.name}`}</Button>}
         {rest.map((r) => <Button key={r.place.path} disabled={busy} onClick={() => void go(r)}>{`Add ${r.count.toLocaleString()} from ${r.place.name}`}</Button>)}
         <Button variant={found && !f ? 'primary' : 'default'} icon={<FolderOpen size={16} />} onClick={openImport}>Choose a folder</Button>
       </div>
-      <p className="fine">{f?.place.kind === 'camera' ? `The copies go to ${f.dest}, sorted by day.` : f ? 'The files stay where they are.' : 'Put your camera’s SD card in, or pick any folder.'} You can also drop photos onto this window.</p>
+      <p className="fine">{f?.place.kind === 'camera' ? `The copies go to ${f.dest}, sorted by day.` : f ? 'The files stay where they are.' : 'Put your camera’s SD card in, or pick any folder.'}</p>
     </>}
   </div>
 }
