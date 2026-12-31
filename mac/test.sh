@@ -29,11 +29,17 @@ curl -fsS -o /dev/null -X POST "$site/api/import" -H 'content-type: application/
 wait_for "both photos in the library" 60 seen
 sleep 2
 key 'key code 124' # right arrow: the first photo
-key 'keystroke "d"' # Develop
-sleep 10
-screencapture -x develop.png || true
-key 'keystroke "v"' # black and white
-wait_for "the edit to be saved" 10 mono 1
+# Develop, then black and white. Ephoto ignores V until the photo is open, which takes a slow Mac longer: ask again then
+saved=
+for try in 1 2 3 4 5 6; do
+  key 'keystroke "d"'
+  sleep 9
+  screencapture -x develop.png || true
+  key 'keystroke "v"'
+  for _ in 1 2 3 4 5; do if mono 1; then saved=1; break 2; fi; sleep 1; done
+done
+[ -n "$saved" ] || { echo "::error::Gave up waiting: the edit to be saved"; exit 1; }
+say "the edit was saved at try $try"
 if [ "$(uname -m)" = arm64 ]; then wait_for "the app's own window to draw the edited photo" 30 drawn; say "drew the edited RAF in the app's own window"
 else say "drawing not checked: GitHub's Intel Macs have no graphics chip"; fi
 screencapture -x mono.png || true
