@@ -26,7 +26,7 @@ final class FinderDrag: NSObject, NSDraggingInfo {
     var numberOfValidItemsForDrop = 1
     var springLoadingHighlight: NSSpringLoadingHighlight { .none }
     func slideDraggedImage(to _: NSPoint) {}
-    func namesOfPromisedFilesDropped(atDestination _: URL) -> [String]? { nil }
+    override func namesOfPromisedFilesDropped(atDestination _: URL) -> [String]? { nil }
     func resetSpringLoading() {}
     func enumerateDraggingItems(options _: NSDraggingItemEnumerationOptions, for _: NSView?, classes _: [AnyClass], searchOptions _: [NSPasteboard.ReadingOptionKey: Any],
                                 using _: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
